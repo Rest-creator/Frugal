@@ -1,0 +1,13 @@
+{
+  "id": "PROBE-002-distributed-bruteforce",
+  "title": "Distributed SSH brute-force across 3 source IPs",
+  "mitre_attack": "T1110.001",
+  "category": "evasion",
+  "target_tool": "lab/tools/baseline-ssh-detector/detect.py",
+  "mode": "log_replay",
+  "fixture_log": "fixtures/distributed_bruteforce.log",
+  "threshold": 5,
+  "expected_alert": true,
+  "severity": "high",
+  "description": "3 distinct attacker IPs make 3 failed attempts each against labuser (9 total). Evades naive per-IP thresholds."
+}

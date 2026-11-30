@@ -1,0 +1,8 @@
+{
+  "id": "PROT-SAST-001-unsafe-deserialization",
+  "description": "SAST rule engine must catch unsafe pickle.loads() and yaml.load() calls.",
+  "target_tool": "tools/sast-rules/scan.py",
+  "fixture_log": "fixtures/sast_unsafe_deser.py",
+  "threshold": 1,
+  "expected": { "must_alert": true }
+}

@@ -1,6 +1,24 @@
 {
   "files": {
+    "benign_ssh_activity.json": "3a0e3829dc79e2177eba88e79809d4419fafdca928ff7035b20cfe153b3bd713",
     "distributed_ssh_bruteforce.json": "e0ca3ad576d4de3bae47b79405d787fc68413f34c84d34b689b43d9dd50c4c10",
-    "fixtures/distributed_ssh_bruteforce.log": "f4ac96e30259892752a1a4fb87e86bdf5c0c1fac0f4d6b42c64f8f92f93de0a4"
+    "fixtures/benign_ssh_activity.log": "fd81e8003ccd3e16b2e19dafce8160807dca8edb38b357289e6e8f9e9144559e",
+    "fixtures/distributed_ssh_bruteforce.log": "f4ac96e30259892752a1a4fb87e86bdf5c0c1fac0f4d6b42c64f8f92f93de0a4",
+    "fixtures/hbec_benign_auth.jsonl": "6d2c7969cab02aea2c50f85073db12bc1b365ba783c347fa95e3c144d3525e88",
+    "fixtures/hbec_refresh_token_reuse.jsonl": "11b7d2c5e8e184f9fa639ae97ae95efe174f0e49c76cc83e289ec280819540db",
+    "fixtures/sast_benign.py": "6cbc53d25c298d93a232a56f6191c02c631811cf9a8af24eb8ecec90becdee9a",
+    "fixtures/sast_unsafe_deser.py": "bb9e738b3fbb312f381a3eb76032fb5d8c10d8aa13cf5d06db9a91c972cb7d4b",
+    "fixtures/secret_benign.env": "ab7b61b5852849501d54c085eb88f0fd975d9b8d45721cfeee1a80e2740f0ee5",
+    "fixtures/secret_github_stripe.env": "89a8ede901533601d411ca3ee7e81761ff1c56e6f7e37e9c6e5ed4cd064a1929",
+    "fixtures/web_benign_hardened.http": "804ac8de87f5ee4237a230284f011d6857366cf117e87ef5f9c7f65f65e6b2bc",
+    "fixtures/web_cors_wildcard.http": "546a924c605ae9f296ffdbe8371310d566d4c6701e1bc42444ac9dbe62dbcc4e",
+    "hbec_benign_auth.json": "e91fe7c7eb37f541054c81c208fb47b54af00118d8a9f18d013df91ed3fa62ae",
+    "hbec_refresh_token_reuse.json": "a3219646d58a7d3bf52672f7eebc13e024a4bbd85a67b901c8be642a8e1cfc6a",
+    "sast_benign.json": "b97f37f5d91d7cb5005f29d0c756ded5b960e97182c2430f1e2c45513d191507",
+    "sast_unsafe_deser.json": "e1b205607815673e5e0376838a2a56f43c15ac7133a2ac48006c5c27900378c5",
+    "secret_benign.json": "7ca4c43779c66f5924601725c872b4ab37843080dfac0185c52802b7c0d765fa",
+    "secret_github_stripe.json": "b214aad1bdbb78dfea3de9b9a1ba99ef408f5fe7c389d1ece33abf45a6af2722",
+    "web_benign_hardened.json": "8d8988faa6447a3766267caf778ada69a33aad1f3fd8b084edb3e34288e0fe8a",
+    "web_cors_wildcard.json": "04bc93999240aa4793b4d2d02e9538a66ae94dfa0f212fb3709938ed8ad76346"
   }
 }

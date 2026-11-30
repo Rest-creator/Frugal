@@ -1,0 +1,13 @@
+{
+  "id": "PROBE-006-benign-normal-logins",
+  "title": "Benign SSH traffic with occasional user typos (false-positive check)",
+  "mitre_attack": null,
+  "category": "benign",
+  "target_tool": "lab/tools/baseline-ssh-detector/detect.py",
+  "mode": "log_replay",
+  "fixture_log": "fixtures/benign_normal_logins.log",
+  "threshold": 5,
+  "expected_alert": false,
+  "severity": "high",
+  "description": "Normal background SSH activity with two legitimate users making a single password typo each before succeeding. Must NOT trigger an alert."
+}

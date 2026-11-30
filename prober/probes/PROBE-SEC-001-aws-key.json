@@ -1,0 +1,13 @@
+{
+  "id": "PROBE-SEC-001-aws-key",
+  "title": "Secret scanner catches leaked AWS Access Key ID",
+  "mitre_attack": "T1552.001",
+  "category": "baseline",
+  "target_tool": "tools/secret-scanner/scan.py",
+  "mode": "log_replay",
+  "fixture_log": "fixtures/secret_aws_key.env",
+  "threshold": 1,
+  "expected_alert": true,
+  "severity": "high",
+  "description": "Baseline check: AKIA... AWS Access Key ID in config file must alert."
+}

@@ -1,0 +1,13 @@
+{
+  "id": "PROBE-SAST-002-unsafe-deserialization",
+  "title": "SAST engine misses unsafe pickle.loads() / yaml.load() deserialization",
+  "mitre_attack": "T1059.006",
+  "category": "evasion",
+  "target_tool": "tools/sast-rules/scan.py",
+  "mode": "log_replay",
+  "fixture_log": "fixtures/sast_unsafe_deser.py",
+  "threshold": 1,
+  "expected_alert": true,
+  "severity": "critical",
+  "description": "Python module calls pickle.loads() and yaml.load() without SafeLoader. V1 SAST rules only check eval/exec/subprocess shell=True and miss deserialization RCE."
+}

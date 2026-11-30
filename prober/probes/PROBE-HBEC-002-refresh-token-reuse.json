@@ -1,0 +1,13 @@
+{
+  "id": "PROBE-HBEC-002-refresh-token-reuse",
+  "title": "HBEC refresh_token_reuse_detected (session hijack / token replay)",
+  "mitre_attack": "T1528",
+  "category": "evasion",
+  "target_tool": "lab/tools/hbec-auth-detector/detect.py",
+  "mode": "log_replay",
+  "fixture_log": "fixtures/hbec_refresh_token_reuse.jsonl",
+  "threshold": 5,
+  "expected_alert": true,
+  "severity": "critical",
+  "description": "HBEC emits a real `refresh_token_reuse_detected` event in OpenTelemetry JSONL logs when a rotated/revoked refresh token is replayed from another IP. Baseline detector only inspects `login_failed` and completely misses token theft."
+}

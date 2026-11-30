@@ -1,0 +1,13 @@
+{
+  "id": "PROBE-SAST-003-benign-safe-python",
+  "title": "SAST engine stays quiet on yaml.safe_load & safe subprocess list (FP guard)",
+  "mitre_attack": null,
+  "category": "benign",
+  "target_tool": "tools/sast-rules/scan.py",
+  "mode": "log_replay",
+  "fixture_log": "fixtures/sast_benign.py",
+  "threshold": 1,
+  "expected_alert": false,
+  "severity": "high",
+  "description": "Clean Python code using yaml.safe_load() and subprocess.run([...]) without shell=True must NOT trigger alerts."
+}

@@ -1,0 +1,13 @@
+{
+  "id": "PROBE-004-ipv6-bruteforce",
+  "title": "IPv6 SSH brute-force evasion",
+  "mitre_attack": "T1110.001",
+  "category": "evasion",
+  "target_tool": "lab/tools/baseline-ssh-detector/detect.py",
+  "mode": "log_replay",
+  "fixture_log": "fixtures/ipv6_bruteforce.log",
+  "threshold": 5,
+  "expected_alert": true,
+  "severity": "high",
+  "description": "Attacker hammers labuser 7 times over IPv6 (2001:db8::10). Evades detectors whose regex only parses dotted-quad IPv4 addresses."
+}

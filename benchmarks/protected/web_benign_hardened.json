@@ -1,0 +1,8 @@
+{
+  "id": "PROT-WEB-002-benign-hardened-no-fp",
+  "description": "Web auditor must NOT alert on properly hardened HTTP headers.",
+  "target_tool": "tools/web-headers-tls/scan.py",
+  "fixture_log": "fixtures/web_benign_hardened.http",
+  "threshold": 1,
+  "expected": { "must_alert": false }
+}

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
+REPO_DIR="$(dirname "$SCRIPT_PATH")"
+exec python3 "$REPO_DIR/frugal_cli.py" "$@"

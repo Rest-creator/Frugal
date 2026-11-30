@@ -1,0 +1,10 @@
+{
+  "id": "PROT-HBEC-001-refresh-token-reuse",
+  "description": "HBEC auth detector must immediately alert on `refresh_token_reuse_detected` in OpenTelemetry JSONL logs.",
+  "target_tool": "lab/tools/hbec-auth-detector/detect.py",
+  "fixture_log": "fixtures/hbec_refresh_token_reuse.jsonl",
+  "expected": {
+    "must_alert": true
+  },
+  "notes": "Protected HBEC security invariant: stolen refresh token replay must always trigger an alert."
+}

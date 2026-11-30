@@ -1,0 +1,13 @@
+{
+  "id": "PROBE-WEB-001-missing-hsts",
+  "title": "Web auditor catches missing HSTS and X-Content-Type-Options",
+  "mitre_attack": "T1557",
+  "category": "baseline",
+  "target_tool": "tools/web-headers-tls/scan.py",
+  "mode": "log_replay",
+  "fixture_log": "fixtures/web_missing_hsts.http",
+  "threshold": 1,
+  "expected_alert": true,
+  "severity": "medium",
+  "description": "Baseline check: HTTP response missing Strict-Transport-Security and X-Content-Type-Options must alert."
+}

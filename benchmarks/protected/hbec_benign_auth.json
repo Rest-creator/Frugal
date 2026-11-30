@@ -1,0 +1,10 @@
+{
+  "id": "PROT-HBEC-002-benign-auth-no-fp",
+  "description": "HBEC auth detector must NOT alert on normal student logins with occasional single typos.",
+  "target_tool": "lab/tools/hbec-auth-detector/detect.py",
+  "fixture_log": "fixtures/hbec_benign_auth.jsonl",
+  "expected": {
+    "must_alert": false
+  },
+  "notes": "Protected HBEC false-positive guard."
+}

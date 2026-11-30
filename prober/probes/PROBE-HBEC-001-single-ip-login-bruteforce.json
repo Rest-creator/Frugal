@@ -1,0 +1,13 @@
+{
+  "id": "PROBE-HBEC-001-single-ip-login-bruteforce",
+  "title": "HBEC single-IP login_failed brute force",
+  "mitre_attack": "T1110.001",
+  "category": "baseline",
+  "target_tool": "lab/tools/hbec-auth-detector/detect.py",
+  "mode": "log_replay",
+  "fixture_log": "fixtures/hbec_single_ip_bruteforce.jsonl",
+  "threshold": 5,
+  "expected_alert": true,
+  "severity": "medium",
+  "description": "Baseline HBEC check: 1 client_ip makes 6 login_failed attempts against stu_1001 in OpenTelemetry JSONL logs."
+}

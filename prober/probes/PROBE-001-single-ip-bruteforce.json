@@ -1,0 +1,13 @@
+{
+  "id": "PROBE-001-single-ip-bruteforce",
+  "title": "Single-IP SSH brute-force against one account",
+  "mitre_attack": "T1110.001",
+  "category": "baseline",
+  "target_tool": "lab/tools/baseline-ssh-detector/detect.py",
+  "mode": "log_replay",
+  "fixture_log": "fixtures/single_ip_bruteforce.log",
+  "threshold": 5,
+  "expected_alert": true,
+  "severity": "medium",
+  "description": "Baseline check: 1 attacker IP makes 6 failed SSH password attempts against labuser. Any detector must continue to catch this without regressing."
+}

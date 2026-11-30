@@ -1,0 +1,8 @@
+{
+  "id": "PROT-WEB-001-cors-wildcard-credentials",
+  "description": "Web auditor must catch Access-Control-Allow-Origin: * combined with Access-Control-Allow-Credentials: true.",
+  "target_tool": "tools/web-headers-tls/scan.py",
+  "fixture_log": "fixtures/web_cors_wildcard.http",
+  "threshold": 1,
+  "expected": { "must_alert": true }
+}

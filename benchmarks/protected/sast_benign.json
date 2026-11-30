@@ -1,0 +1,8 @@
+{
+  "id": "PROT-SAST-002-benign-safe-python-no-fp",
+  "description": "SAST rule engine must NOT alert on yaml.safe_load() or subprocess.run([...]).",
+  "target_tool": "tools/sast-rules/scan.py",
+  "fixture_log": "fixtures/sast_benign.py",
+  "threshold": 1,
+  "expected": { "must_alert": false }
+}

@@ -1,0 +1,13 @@
+{
+  "id": "PROBE-005-publickey-auth-spray",
+  "title": "SSH publickey authentication brute-force / key enumeration",
+  "mitre_attack": "T1110.001",
+  "category": "evasion",
+  "target_tool": "lab/tools/baseline-ssh-detector/detect.py",
+  "mode": "log_replay",
+  "fixture_log": "fixtures/publickey_auth_spray.log",
+  "threshold": 5,
+  "expected_alert": true,
+  "severity": "medium",
+  "description": "Attacker makes 7 rapid Failed publickey attempts against labuser from one IP. Evades detectors that only match 'Failed password'."
+}

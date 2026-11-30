@@ -1,0 +1,13 @@
+{
+  "id": "PROBE-HBEC-004-benign-auth",
+  "title": "HBEC benign student logins and guest browsing (false-positive check)",
+  "mitre_attack": null,
+  "category": "benign",
+  "target_tool": "lab/tools/hbec-auth-detector/detect.py",
+  "mode": "log_replay",
+  "fixture_log": "fixtures/hbec_benign_auth.jsonl",
+  "threshold": 5,
+  "expected_alert": false,
+  "severity": "high",
+  "description": "Normal HBEC student logins with 1 single password typo followed by login_success and guest exam_board_list_viewed. Must NOT alert."
+}

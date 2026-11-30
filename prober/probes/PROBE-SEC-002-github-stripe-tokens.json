@@ -1,0 +1,13 @@
+{
+  "id": "PROBE-SEC-002-github-stripe-tokens",
+  "title": "Secret scanner misses DB URI credentials & hardcoded JWT tokens",
+  "mitre_attack": "T1552.001",
+  "category": "evasion",
+  "target_tool": "tools/secret-scanner/scan.py",
+  "mode": "log_replay",
+  "fixture_log": "fixtures/secret_github_stripe.env",
+  "threshold": 1,
+  "expected_alert": true,
+  "severity": "critical",
+  "description": "Config contains a PostgreSQL URI with embedded password (postgres://user:pass@host) and a hardcoded JWT token (eyJ...). V1 secret-scanner only matches AWS/Anthropic/generic API_KEY assignments and misses both."
+}

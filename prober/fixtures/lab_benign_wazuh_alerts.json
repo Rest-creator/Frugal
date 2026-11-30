@@ -1,0 +1,2 @@
+{"timestamp":"2026-11-17T09:12:10.000+0000","rule":{"level":5,"description":"sshd: authentication failed.","id":"5760"},"agent":{"id":"001","name":"victim"},"data":{"srcip":"10.211.55.5","dstuser":"alice"}}
+{"timestamp":"2026-11-17T09:12:15.000+0000","rule":{"level":3,"description":"sshd: authentication success.","id":"5715"},"agent":{"id":"001","name":"victim"},"data":{"srcip":"10.211.55.5","dstuser":"alice"}}

@@ -1,0 +1,13 @@
+{
+  "id": "PROBE-HBEC-003-distributed-stuffing",
+  "title": "HBEC distributed credential stuffing across 3 IPs",
+  "mitre_attack": "T1110.004",
+  "category": "evasion",
+  "target_tool": "lab/tools/hbec-auth-detector/detect.py",
+  "mode": "log_replay",
+  "fixture_log": "fixtures/hbec_distributed_stuffing.jsonl",
+  "threshold": 5,
+  "expected_alert": true,
+  "severity": "high",
+  "description": "3 distinct client IPs each make 3 login_failed attempts against stu_3001 (9 total). Evades per-IP threshold."
+}

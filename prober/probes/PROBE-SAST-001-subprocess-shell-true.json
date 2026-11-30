@@ -1,0 +1,13 @@
+{
+  "id": "PROBE-SAST-001-subprocess-shell-true",
+  "title": "SAST engine catches subprocess.run(..., shell=True)",
+  "mitre_attack": "T1059",
+  "category": "baseline",
+  "target_tool": "tools/sast-rules/scan.py",
+  "mode": "log_replay",
+  "fixture_log": "fixtures/sast_shell_true.py",
+  "threshold": 1,
+  "expected_alert": true,
+  "severity": "high",
+  "description": "Baseline SAST check: command injection risk via subprocess.run(..., shell=True) must alert."
+}

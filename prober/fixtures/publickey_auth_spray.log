@@ -1,0 +1,8 @@
+Nov 30 10:20:01 victim sshd[1401]: Failed publickey for labuser from 10.211.55.40 port 53001 ssh2: RSA SHA256:aaaa1111
+Nov 30 10:20:02 victim sshd[1402]: Failed publickey for labuser from 10.211.55.40 port 53002 ssh2: RSA SHA256:bbbb2222
+Nov 30 10:20:03 victim sshd[1403]: Failed publickey for labuser from 10.211.55.40 port 53003 ssh2: RSA SHA256:cccc3333
+Nov 30 10:20:04 victim sshd[1404]: Failed publickey for labuser from 10.211.55.40 port 53004 ssh2: RSA SHA256:dddd4444
+Nov 30 10:20:05 victim sshd[1405]: Failed publickey for labuser from 10.211.55.40 port 53005 ssh2: RSA SHA256:eeee5555
+Nov 30 10:20:06 victim sshd[1406]: Failed publickey for labuser from 10.211.55.40 port 53006 ssh2: RSA SHA256:ffff6666
+Nov 30 10:20:07 victim sshd[1407]: Failed publickey for labuser from 10.211.55.40 port 53007 ssh2: RSA SHA256:gggg7777
+Nov 30 10:20:08 victim sshd[1408]: Connection closed by authenticating user labuser 10.211.55.40 port 53007 [preauth]

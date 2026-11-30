@@ -1,0 +1,9 @@
+Nov 30 10:00:01 victim sshd[1001]: Server listening on 0.0.0.0 port 22.
+Nov 30 10:00:10 victim sshd[1010]: Failed password for labuser from 10.211.55.15 port 41001 ssh2
+Nov 30 10:00:11 victim sshd[1010]: Connection closed by authenticating user labuser 10.211.55.15 port 41001 [preauth]
+Nov 30 10:00:12 victim sshd[1011]: Failed password for labuser from 10.211.55.15 port 41002 ssh2
+Nov 30 10:00:13 victim sshd[1012]: Failed password for labuser from 10.211.55.15 port 41003 ssh2
+Nov 30 10:00:14 victim sshd[1013]: Failed password for labuser from 10.211.55.15 port 41004 ssh2
+Nov 30 10:00:15 victim sshd[1014]: Failed password for labuser from 10.211.55.15 port 41005 ssh2
+Nov 30 10:00:16 victim sshd[1015]: Failed password for labuser from 10.211.55.15 port 41006 ssh2
+Nov 30 10:00:16 victim sshd[1015]: Connection closed by authenticating user labuser 10.211.55.15 port 41006 [preauth]

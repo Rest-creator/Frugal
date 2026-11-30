@@ -1,0 +1,13 @@
+{
+  "id": "PROBE-WEB-003-benign-hardened-headers",
+  "title": "Web auditor stays quiet on properly hardened HTTP headers (FP guard)",
+  "mitre_attack": null,
+  "category": "benign",
+  "target_tool": "tools/web-headers-tls/scan.py",
+  "mode": "log_replay",
+  "fixture_log": "fixtures/web_benign_hardened.http",
+  "threshold": 1,
+  "expected_alert": false,
+  "severity": "high",
+  "description": "Hardened response with HSTS, nosniff, X-Frame-Options, and explicit CORS origin must NOT alert."
+}

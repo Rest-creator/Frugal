@@ -1,0 +1,10 @@
+{
+  "id": "PROT-002-benign-ssh-no-fp",
+  "description": "A detector must NOT alert on normal benign SSH traffic containing occasional single user password typos followed by successful logins.",
+  "fixture_log": "fixtures/benign_ssh_activity.log",
+  "finding_ref": null,
+  "expected": {
+    "must_alert": false
+  },
+  "notes": "Protected false-positive regression guard. Prevents degenerate always-alert candidates from passing IEM."
+}

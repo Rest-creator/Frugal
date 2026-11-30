@@ -11,6 +11,7 @@ one).
 
 Usage: human_approval.py <verdict_id> <approved_by> [notes]
 """
+import argparse
 import json
 import sys
 import time
@@ -22,13 +23,21 @@ APPROVALS_DIR = Path(__file__).resolve().parent / "approvals"
 
 
 def main():
-    if len(sys.argv) < 3:
-        print("usage: human_approval.py <verdict_id> <approved_by> [notes]")
-        sys.exit(1)
+    parser = argparse.ArgumentParser(
+        description="Record human approval for an IEM-approved verdict."
+    )
+    parser.add_argument("verdict_id", help="Verdict ID (e.g. VERDICT-...)")
+    parser.add_argument("approved_by_pos", nargs="?", default=None, help="Approver name (positional)")
+    parser.add_argument("notes_pos", nargs="?", default=None, help="Optional notes (positional)")
+    parser.add_argument("--by", dest="approved_by_flag", default=None, help="Approver name (flag)")
+    parser.add_argument("--notes", dest="notes_flag", default=None, help="Optional notes (flag)")
+    args = parser.parse_args()
 
-    verdict_id = sys.argv[1]
-    approved_by = sys.argv[2]
-    notes = sys.argv[3] if len(sys.argv) > 3 else ""
+    verdict_id = args.verdict_id
+    approved_by = args.approved_by_flag or args.approved_by_pos
+    notes = args.notes_flag if args.notes_flag is not None else (args.notes_pos or "")
+    if not approved_by:
+        parser.error("approver name is required (pass <approved_by> or --by <name>)")
 
     verdict_path = VERDICTS_DIR / f"{verdict_id}.json"
     if not verdict_path.exists():

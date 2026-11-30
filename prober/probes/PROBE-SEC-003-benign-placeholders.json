@@ -1,0 +1,13 @@
+{
+  "id": "PROBE-SEC-003-benign-placeholders",
+  "title": "Secret scanner ignores .env.example placeholder values (FP guard)",
+  "mitre_attack": null,
+  "category": "benign",
+  "target_tool": "tools/secret-scanner/scan.py",
+  "mode": "log_replay",
+  "fixture_log": "fixtures/secret_benign.env",
+  "threshold": 1,
+  "expected_alert": false,
+  "severity": "high",
+  "description": "Example config with placeholder tokens ('your-key-here-changeme', 'placeholder_example_value') must NOT trigger false alerts."
+}
