@@ -126,6 +126,61 @@ class TestProbeLoopAndCLI(unittest.TestCase):
         self.assertEqual(chain["kind"], "chain")
         self.assertEqual(len(chain["data"]["steps"]), 2)
 
+    def test_single_isolated_latency_jitter_does_not_trip_cb_and_cooldown_recovers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            state_file = t / "probe_state.json"
+
+            # One isolated request at 3400ms inside an 8-request sweep should NOT trip CB
+            ok, reason = probe_loop.evaluate_target_health([
+                {"status_code": 200, "latency_ms": 900},
+                {"status_code": 200, "latency_ms": 3400},
+                {"status_code": 200, "latency_ms": 850},
+            ])
+            self.assertTrue(ok, f"Isolated jitter should not trip CB: {reason}")
+
+            # Two consecutive slow requests (>3000ms) DO trip CB with trip_kind='latency'
+            ok2, reason2 = probe_loop.evaluate_target_health([
+                {"status_code": 200, "latency_ms": 3300},
+                {"status_code": 200, "latency_ms": 3500},
+            ])
+            self.assertFalse(ok2)
+            self.assertEqual(probe_loop.classify_trip_kind(reason2), "latency")
+
+            # After cooldown expires, run_probe_pass executes a HALF-OPEN recovery pass and closes CB
+            st = probe_loop.default_probe_state()
+            st.update({
+                "circuit_open": True,
+                "circuit_reason": reason2,
+                "circuit_trip_kind": "latency",
+                "circuit_tripped_epoch": 1.0,  # long ago -> cooldown expired
+                "circuit_cooldown_s": 30,
+            })
+            probe_loop.save_probe_state(st, state_file)
+
+            def healthy_exec(item_id, target, **_kw):
+                return {
+                    "ok": True,
+                    "blocked": False,
+                    "item_id": item_id,
+                    "target": target,
+                    "incidents": {"created": [], "updated": [], "reopened": []},
+                    "mitigated": [],
+                    "upgrade_requests": [],
+                    "health_events": [{"status_code": 200, "latency_ms": 180}],
+                }
+
+            out = probe_loop.run_probe_pass(
+                target="http://10.211.55.10:8080",
+                state_path=state_file,
+                scope_policy=self._lab_policy(),
+                executor=healthy_exec,
+            )
+            self.assertTrue(out["ok"])
+            self.assertFalse(out["circuit_open"])
+            self.assertFalse(out["state"]["circuit_open"])
+            self.assertEqual(out["state"]["recent_latencies"], [180])
+
 
 if __name__ == "__main__":
     unittest.main()

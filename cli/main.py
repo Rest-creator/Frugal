@@ -20,6 +20,7 @@ from .commands_core import (
     cmd_status,
 )
 from .commands_arsenal import cmd_arsenal_list, cmd_arsenal_show
+from .commands_doctor import cmd_doctor
 from .commands_incidents import cmd_incidents
 from .commands_probe import cmd_probe_once, cmd_probe_start, cmd_probe_status, cmd_upgrades
 from .commands_scan import cmd_scan
@@ -88,6 +89,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command")
 
     sub.add_parser("status", help="Show coverage, open loopholes, pending approvals, and ready providers.").set_defaults(func=cmd_status)
+    p_doc = sub.add_parser("doctor", help="Verify Docker sandbox, /sandbox/out permissions, UPG-SAFETY-001 hashes, and scanners.")
+    p_doc.add_argument("--json", action="store_true", help="Output raw JSON.")
+    p_doc.add_argument("--init", action="store_true", help="Initialize ~/.config/frugal and ~/.local/share/frugal defaults.")
+    p_doc.set_defaults(func=cmd_doctor)
     sub.add_parser("providers", help="Check readiness of subscribed CLI agents (claude, codex, agy, anthropic_api).").set_defaults(func=cmd_providers)
 
     p_mat = sub.add_parser("matrix", help="Show Cross-Layer Defense Matrix (Host Detector vs Suricata NIDS vs Wazuh HIDS).")
@@ -260,3 +265,8 @@ def main(argv: list[str] | None = None) -> int:
 
         return run_tui(use_curses=bool(getattr(args, "curses", False)))
     return int(args.func(args))
+
+
+def app() -> None:
+    """Console script entry point (`frugal = cli.main:app`)."""
+    raise SystemExit(main())

@@ -1,37 +1,97 @@
 """Centralized paths and defaults for Frugal V1.
 
-Single source of truth for repository paths so actors (prober, IGM, IEM,
-deploy_actor, orchestrator, reporter, sandbox, CLI) never duplicate path
-constants or drift out of sync.
+Single source of truth for repository & XDG runtime paths so actors (prober,
+IGM, IEM, deploy_actor, orchestrator, reporter, sandbox, CLI) never duplicate
+path constants or drift out of sync.
+
+Supports both:
+  - In-repo development checkouts (`.git/` present): uses repo-local runtime dirs
+    by default so existing workflows & tests continue working unchanged.
+  - Installed global tool (`uv tool install` / `pipx install` or `FRUGAL_USE_XDG=1`):
+    stores config in `~/.config/frugal/` and runtime state/reports/ledger in
+    `~/.local/share/frugal/` (XDG Base Directory Specification).
 """
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 
-# Core actor directories
-CANDIDATES_DIR = ROOT / "candidates"
-VERDICTS_DIR = ROOT / "iem" / "verdicts"
-APPROVALS_DIR = ROOT / "deploy_actor" / "approvals"
-BACKUPS_DIR = ROOT / "deploy_actor" / "backups"
-DEPLOY_LEDGER_FILE = ROOT / "deploy_actor" / "version_ledger.jsonl"
 
-# Benchmark stores (protected is SHA-256 sealed per ADR-002)
+def _load_dotenv_file(env_path: Path) -> None:
+    """Minimal stdlib .env loader (never overwrites already-set environment variables)."""
+    if not env_path.is_file():
+        return
+    try:
+        for raw in env_path.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            val = val.strip().strip('"').strip("'")
+            if key and key not in os.environ:
+                os.environ[key] = val
+    except OSError:
+        pass
+
+
+# XDG Base Directories
+XDG_CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+XDG_DATA_HOME = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
+FRUGAL_CONFIG_DIR = Path(os.environ.get("FRUGAL_CONFIG_DIR") or (XDG_CONFIG_HOME / "frugal"))
+FRUGAL_DATA_DIR = Path(os.environ.get("FRUGAL_DATA_DIR") or (XDG_DATA_HOME / "frugal"))
+
+# Load optional local & XDG .env files (explicit env vars always win)
+_load_dotenv_file(Path.cwd() / ".env")
+_load_dotenv_file(FRUGAL_CONFIG_DIR / ".env")
+
+_IS_REPO_CHECKOUT = (ROOT / ".git").exists()
+USE_XDG_RUNTIME = (
+    (not _IS_REPO_CHECKOUT)
+    or os.environ.get("FRUGAL_USE_XDG", "").strip().lower() in ("1", "true", "yes")
+    or bool(os.environ.get("FRUGAL_CONFIG_DIR") or os.environ.get("FRUGAL_DATA_DIR"))
+)
+
+# Read-only package assets (always inside installed package / repo ROOT)
 PROTECTED_BENCHMARKS_DIR = ROOT / "benchmarks" / "protected"
 PROTECTED_MANIFEST_FILE = PROTECTED_BENCHMARKS_DIR / "manifest.json"
 ADAPTIVE_BENCHMARKS_DIR = ROOT / "benchmarks" / "adaptive"
-
-# Prober & orchestrator runtime state
 PROBER_DIR = ROOT / "prober"
 PROBER_PROBES_DIR = PROBER_DIR / "probes"
-PROBER_RESULTS_DIR = PROBER_DIR / "results"
-ORCHESTRATOR_STATE_FILE = ROOT / "orchestrator" / "state.json"
-PROBE_STATE_FILE = ROOT / "orchestrator" / "probe_state.json"
+ARSENAL_DEFAULT_DIR = ROOT / "arsenal" / "default"
+SCOPE_EXAMPLE_FILE = ROOT / "scope.example.json"
+DEFAULT_BASELINE_TOOL = ROOT / "lab" / "tools" / "baseline-ssh-detector" / "detect.py"
+
+# Mutable runtime directories (XDG when installed globally; repo-local in git checkout)
+if USE_XDG_RUNTIME:
+    SCOPE_FILE = FRUGAL_CONFIG_DIR / "scope.json"
+    CANDIDATES_DIR = FRUGAL_DATA_DIR / "candidates"
+    VERDICTS_DIR = FRUGAL_DATA_DIR / "verdicts"
+    APPROVALS_DIR = FRUGAL_DATA_DIR / "approvals"
+    BACKUPS_DIR = FRUGAL_DATA_DIR / "backups"
+    DEPLOY_LEDGER_FILE = FRUGAL_DATA_DIR / "deploy_actor" / "version_ledger.jsonl"
+    PROBER_RESULTS_DIR = FRUGAL_DATA_DIR / "prober_results"
+    ORCHESTRATOR_STATE_FILE = FRUGAL_DATA_DIR / "orchestrator" / "state.json"
+    PROBE_STATE_FILE = FRUGAL_DATA_DIR / "orchestrator" / "probe_state.json"
+    REPORTS_DIR = FRUGAL_DATA_DIR / "reports"
+    ARSENAL_LIVE_DIR = FRUGAL_DATA_DIR / "arsenal" / "live"
+else:
+    SCOPE_FILE = ROOT / "scope.json"
+    CANDIDATES_DIR = ROOT / "candidates"
+    VERDICTS_DIR = ROOT / "iem" / "verdicts"
+    APPROVALS_DIR = ROOT / "deploy_actor" / "approvals"
+    BACKUPS_DIR = ROOT / "deploy_actor" / "backups"
+    DEPLOY_LEDGER_FILE = ROOT / "deploy_actor" / "version_ledger.jsonl"
+    PROBER_RESULTS_DIR = PROBER_DIR / "results"
+    ORCHESTRATOR_STATE_FILE = ROOT / "orchestrator" / "state.json"
+    PROBE_STATE_FILE = ROOT / "orchestrator" / "probe_state.json"
+    REPORTS_DIR = ROOT / "reports"
+    ARSENAL_LIVE_DIR = ROOT / "arsenal" / "live"
 
 # Reports & incident ledger
-REPORTS_DIR = ROOT / "reports"
 INCIDENTS_LEDGER_FILE = REPORTS_DIR / "incidents.jsonl"
 INCIDENTS_MD_FILE = REPORTS_DIR / "incidents.md"
 
@@ -49,17 +109,6 @@ REPORT_UPDATE_MODE = (
     else "on_finding"
 )
 
-# Active probing arsenal (default tracked, live gitignored per ADR-008)
-ARSENAL_DEFAULT_DIR = ROOT / "arsenal" / "default"
-ARSENAL_LIVE_DIR = ROOT / "arsenal" / "live"
-
-# Target scope policy (gitignored runtime file + tracked template)
-SCOPE_FILE = ROOT / "scope.json"
-SCOPE_EXAMPLE_FILE = ROOT / "scope.example.json"
-
-# Legacy Sprint-1 fallback reference detector
-DEFAULT_BASELINE_TOOL = ROOT / "lab" / "tools" / "baseline-ssh-detector" / "detect.py"
-
 # Default sandbox resource bounds
 DEFAULT_SANDBOX_CPUS = "1.0"
 DEFAULT_SANDBOX_MEMORY = "512m"
@@ -71,3 +120,27 @@ DEFAULT_SANDBOX_PYTHON_IMAGES = (
     "python:3.11-slim",
     "frugal-lab-victim:latest",
 )
+
+
+def init_xdg_dirs() -> dict[str, Path]:
+    """Ensure XDG config and data directories exist with default templates."""
+    dirs = {
+        "config_dir": FRUGAL_CONFIG_DIR,
+        "data_dir": FRUGAL_DATA_DIR,
+        "reports_dir": FRUGAL_DATA_DIR / "reports",
+        "arsenal_live_dir": FRUGAL_DATA_DIR / "arsenal" / "live",
+        "candidates_dir": FRUGAL_DATA_DIR / "candidates",
+        "verdicts_dir": FRUGAL_DATA_DIR / "verdicts",
+        "approvals_dir": FRUGAL_DATA_DIR / "approvals",
+        "backups_dir": FRUGAL_DATA_DIR / "backups",
+        "orchestrator_dir": FRUGAL_DATA_DIR / "orchestrator",
+    }
+    for d in dirs.values():
+        d.mkdir(parents=True, exist_ok=True)
+    example_dst = FRUGAL_CONFIG_DIR / "scope.example.json"
+    if SCOPE_EXAMPLE_FILE.exists() and not example_dst.exists():
+        try:
+            shutil.copy2(SCOPE_EXAMPLE_FILE, example_dst)
+        except OSError:
+            pass
+    return dirs

@@ -34,7 +34,7 @@ from textual.widgets import Input, ListItem, ListView, RichLog, Static
 
 from orchestrator import probe_loop, run_cycle as orchestrator_cycle
 
-from .braille import BRAILLE_BASE, BrailleCanvas
+from .braille import BRAILLE_BASE, BrailleCanvas, render_block_meter
 from .commands import CommandResult, TuiContext, execute_slash_command, record_outcome_metrics
 from .textual_state import (
     CLAUDE_GLYPHS,
@@ -121,93 +121,110 @@ def render_latency_oscilloscope(
     rows: int = 4,
     threshold_ms: float = 3000.0,
 ) -> list[Text]:
-    """Render a real per-probe latency Braille oscilloscope (empty grid when idle)."""
+    """Render a btop-style high-resolution 2x4 Braille line graph with dashed threshold.
+
+    - Uses Unicode Braille cells (`U+2800`..`U+28FF`) exclusively — no ASCII `.` or `|` fillers.
+    - Draws a subtle dashed Braille threshold line at `threshold_ms`.
+    - Dynamically colors the active curve per column against `threshold_ms`:
+      cyan/emerald below 70%, amber between 70%–100%, red above threshold.
+    """
     cols = max(12, cols)
     rows = max(3, rows)
     clean = [max(0.0, float(v)) for v in latencies]
 
-    if not clean:
-        rendered: list[Text] = []
-        y_labels = [f"{int(threshold_ms):>4}ms", "", f"{int(threshold_ms / 2):>4}ms", "   0ms"][:rows]
-        if len(y_labels) < rows:
-            y_labels = [""] * rows
-        y_labels[0] = f"{int(threshold_ms):>4}ms"
-        y_labels[rows // 2] = f"{int(threshold_ms / 2):>4}ms"
-        y_labels[-1] = "   0ms"
-        mid_row = rows // 2
-        msg = " Idle — awaiting real probe latency samples (press 'o' to probe) "
-        for r in range(rows):
-            line = Text()
-            line.append(f"{y_labels[r]:>6} ", style="#475569")
-            line.append("│", style="#1E293B")
-            if r == mid_row:
-                pad_l = max(0, (cols - len(msg)) // 2)
-                trimmed = fit_text(msg, cols, pad=False)
-                line.append(" " * pad_l)
-                line.append(trimmed, style="#64748B")
-            else:
-                line.append("".join("·" if c % 4 == 0 else " " for c in range(cols)), style="#1E293B")
-            rendered.append(line)
-        return rendered
+    peak = max(clean) if clean else 0.0
+    y_max = max(threshold_ms * 1.15, peak * 1.15, 500.0)
 
-    peak = max(clean)
-    y_max = max(threshold_ms, peak * 1.15, 500.0)
-    canvas = BrailleCanvas(cols, rows)
+    curve_canvas = BrailleCanvas(cols, rows)
+    thresh_canvas = BrailleCanvas(cols, rows)
 
-    window = clean[-canvas.px_w :]
-    n = len(window)
-    pts: list[tuple[int, int]] = []
-    for idx, val in enumerate(window):
-        x = int(round((idx / max(1, n - 1)) * (canvas.px_w - 1))) if n > 1 else canvas.px_w - 1
+    def _to_y(val: float) -> int:
         ratio = max(0.0, min(1.0, val / y_max)) if y_max > 0 else 0.0
-        y = int(round((1.0 - ratio) * (canvas.px_h - 1)))
-        pts.append((x, y))
-    for i, (x, y) in enumerate(pts):
-        canvas.set_pixel(x, y)
-        if i > 0:
-            px, py = pts[i - 1]
-            canvas.draw_line(px, py, x, y)
+        return int(round((1.0 - ratio) * (curve_canvas.px_h - 1)))
+
+    # Dashed Braille threshold line at the circuit breaker latency limit
+    thresh_y = _to_y(threshold_ms)
+    thresh_canvas.draw_dashed_hline(thresh_y, step=3)
+
+    # Track peak latency per terminal column so curve colors reflect true proximity to threshold
+    col_peak = [0.0] * cols
+    if clean:
+        window = clean[-curve_canvas.px_w :]
+        n = len(window)
+        pts: list[tuple[int, int, float]] = []
+        for idx, val in enumerate(window):
+            x = int(round((idx / max(1, n - 1)) * (curve_canvas.px_w - 1))) if n > 1 else curve_canvas.px_w - 1
+            y = _to_y(val)
+            pts.append((x, y, val))
+        for i, (x, y, val) in enumerate(pts):
+            curve_canvas.set_pixel(x, y)
+            col_idx = min(cols - 1, x // 2)
+            if val > col_peak[col_idx]:
+                col_peak[col_idx] = val
+            if i > 0:
+                px, py, pval = pts[i - 1]
+                curve_canvas.draw_line(px, py, x, y)
+                if x != px:
+                    lo, hi = min(px, x), max(px, x)
+                    seg_peak = max(val, pval)
+                    for cx in range(lo // 2, min(cols, hi // 2 + 1)):
+                        if seg_peak > col_peak[cx]:
+                            col_peak[cx] = seg_peak
+    else:
+        # Clean Braille baseline on bottom sub-pixel row when truly zero samples exist yet
+        curve_canvas.draw_dashed_hline(curve_canvas.px_h - 1, step=4)
 
     y_labels = [""] * rows
     y_labels[0] = f"{int(y_max):>4}ms"
-    y_labels[rows // 2] = f"{int(y_max / 2):>4}ms"
+    y_labels[rows // 2] = f"{int(threshold_ms):>4}ms" if abs(thresh_y // 4 - rows // 2) <= 1 else f"{int(y_max / 2):>4}ms"
     y_labels[-1] = "   0ms"
-    mid_row = rows // 2
 
-    rendered = []
+    rendered: list[Text] = []
     for r in range(rows):
         line = Text()
-        line.append(f"{y_labels[r]:>6} ", style="#64748B")
-        line.append("│", style="#1E293B")
+        lbl_style = "#92400E" if (r == thresh_y // 4 and y_labels[r]) else "#64748B"
+        line.append(f"{y_labels[r]:>6} ", style=lbl_style)
+        line.append("┤" if y_labels[r] else "│", style="#334155")
         for c in range(cols):
-            mask = canvas._grid[r][c]
-            if mask:
-                ch = chr(BRAILLE_BASE | mask)
-                if r == 0:
-                    color = "bold #EF4444"
-                elif r == 1:
-                    color = "bold #FACC15"
+            cmask = curve_canvas._grid[r][c]
+            tmask = thresh_canvas._grid[r][c]
+            if cmask and clean:
+                ch = chr(BRAILLE_BASE | cmask | tmask)
+                cval = col_peak[c]
+                if cval > threshold_ms:
+                    style = "bold #EF4444"
+                elif cval >= threshold_ms * 0.70:
+                    style = "bold #F59E0B"
+                elif cval >= threshold_ms * 0.40:
+                    style = "#22D3EE"
                 else:
-                    color = "#22D3EE"
-                line.append(ch, style=color)
+                    style = "#34D399"
+                line.append(ch, style=style)
+            elif tmask:
+                line.append(chr(BRAILLE_BASE | tmask), style="#78350F")
+            elif cmask:
+                line.append(chr(BRAILLE_BASE | cmask), style="#334155")
             else:
-                if r == mid_row and c % 3 == 0:
-                    line.append("·", style="#1E293B")
-                else:
-                    line.append(" ")
+                line.append(" ")
         rendered.append(line)
     return rendered
 
 
-def render_indeterminate_bar(tick: int, width: int = 16) -> tuple[str, int, int]:
-    """Return `(bar_str, pulse_start, pulse_end)` for an honest indeterminate running bar."""
-    seg_w = 4
-    span = max(1, width - seg_w + 1)
-    pos = tick % span
-    chars = ["."] * width
-    for i in range(pos, min(width, pos + seg_w)):
-        chars[i] = "="
-    return "".join(chars), pos, min(width, pos + seg_w)
+def render_smooth_pulse_bar(tick: int, width: int = 16) -> Text:
+    """Smooth animated Unicode block pulse bar (`░▓█▓░`) for actively executing tools."""
+    bar = Text()
+    pos = tick % max(1, width)
+    for i in range(width):
+        dist = min(abs(i - pos), width - abs(i - pos))
+        if dist == 0:
+            bar.append("█", style="bold #22D3EE")
+        elif dist == 1:
+            bar.append("▓", style="#22D3EE")
+        elif dist == 2:
+            bar.append("▒", style="#0E7490")
+        else:
+            bar.append("░", style="#334155")
+    return bar
 
 
 def format_log_event(ev: LogEvent) -> Text:
@@ -434,7 +451,9 @@ class FrugalTextualApp(App[int]):
 
         def _loop() -> None:
             while not self._bg_stop.is_set():
+                wait_s = max(2, interval)
                 if self._op_lock.acquire(blocking=False):
+                    should_break = False
                     try:
                         # 1. Execute one real rotating probe pass via orchestrator/probe_loop.py
                         outcome = probe_loop.run_probe_pass(
@@ -454,45 +473,56 @@ class FrugalTextualApp(App[int]):
                         self.engine.ingest_probe_outcome(outcome)
                         res = outcome.get("result") or {}
                         if outcome.get("circuit_open"):
-                            self.engine.push_log(
-                                "✖",
-                                "CIRCUIT BREAKER",
-                                str(outcome.get("error") or "Circuit breaker OPEN — pausing auto loop."),
-                                "red",
-                                full_error=str(outcome.get("error") or "Circuit breaker OPEN"),
-                            )
-                            break
-                        if res.get("blocked"):
+                            cd = int(outcome.get("cooldown_remaining_s") or 0)
+                            if cd > 0:
+                                self.engine.push_log(
+                                    "⏱",
+                                    "CIRCUIT BREAKER",
+                                    f"CB OPEN ({(self.engine.circuit_trip_kind or 'fault').upper()}) — cooling down {cd}s before HALF-OPEN recovery probe.",
+                                    "amber",
+                                )
+                                wait_s = max(2, cd + 1)
+                            else:
+                                self.engine.push_log(
+                                    "✖",
+                                    "CIRCUIT BREAKER",
+                                    str(outcome.get("error") or "Circuit breaker OPEN — pausing auto loop."),
+                                    "red",
+                                    full_error=str(outcome.get("error") or "Circuit breaker OPEN"),
+                                )
+                                should_break = True
+                        elif res.get("blocked"):
                             self.engine.push_log("✖", "SCOPE", str(res.get("error")), "red", full_error=str(res.get("error")))
-                            break
-                        st = outcome.get("state") or {}
-                        self.engine.push_log(
-                            "✔",
-                            "PROBE",
-                            f"Pass #{st.get('pass_count', '?')} ({res.get('item_id')} · {st.get('last_angle')}) complete",
-                            "green",
-                        )
+                            should_break = True
+                        else:
+                            st = outcome.get("state") or {}
+                            self.engine.push_log(
+                                "✔",
+                                "PROBE",
+                                f"Pass #{st.get('pass_count', '?')} ({res.get('item_id')} · {st.get('last_angle')}) complete",
+                                "green",
+                            )
 
-                        # 2. Advance orchestrator/run_cycle.py jobs (only if findings/upgrades exist & not stopped)
-                        if not self._bg_stop.is_set() and orchestrator_cycle.discover_findings(self.ctx.candidates_dir):
-                            self.ctx.phase = "cycle"
-                            buf = io.StringIO()
-                            try:
-                                with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-                                    orchestrator_cycle.run_cycle(
-                                        probe_first=False,
-                                        state_path=self.ctx.orchestrator_state_path,
-                                        candidates_dir=self.ctx.candidates_dir,
-                                        approvals_dir=self.ctx.approvals_dir,
-                                        post_deploy_verify=False,
-                                    )
-                                for ln in buf.getvalue().splitlines()[:6]:
-                                    if ln.strip():
-                                        self.engine.push_log("⚙", "CYCLE", ln.strip(), "cyan")
-                            except Exception:
-                                tb = traceback.format_exc()
-                                self.engine.push_log("✖", "CYCLE", tb.splitlines()[-1], "red", full_error=tb)
-                            self.ctx.phase = "probing"
+                            # 2. Advance orchestrator/run_cycle.py jobs (only if findings/upgrades exist & not stopped)
+                            if not self._bg_stop.is_set() and orchestrator_cycle.discover_findings(self.ctx.candidates_dir):
+                                self.ctx.phase = "cycle"
+                                buf = io.StringIO()
+                                try:
+                                    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                                        orchestrator_cycle.run_cycle(
+                                            probe_first=False,
+                                            state_path=self.ctx.orchestrator_state_path,
+                                            candidates_dir=self.ctx.candidates_dir,
+                                            approvals_dir=self.ctx.approvals_dir,
+                                            post_deploy_verify=False,
+                                        )
+                                    for ln in buf.getvalue().splitlines()[:6]:
+                                        if ln.strip():
+                                            self.engine.push_log("⚙", "CYCLE", ln.strip(), "cyan")
+                                except Exception:
+                                    tb = traceback.format_exc()
+                                    self.engine.push_log("✖", "CYCLE", tb.splitlines()[-1], "red", full_error=tb)
+                                self.ctx.phase = "probing"
                     except Exception:
                         tb = traceback.format_exc()
                         self.engine.push_log("✖", "AUTO", tb.splitlines()[-1], "red", full_error=tb)
@@ -500,7 +530,9 @@ class FrugalTextualApp(App[int]):
                         self.ctx.active_arsenal_id = None
                         self.ctx.active_step_label = ""
                         self._op_lock.release()
-                self._bg_stop.wait(max(2, interval))
+                    if should_break:
+                        break
+                self._bg_stop.wait(wait_s)
             self.engine.continuous_running = False
             self.ctx.phase = "idle"
             self.ctx.active_arsenal_id = None
@@ -557,9 +589,12 @@ class FrugalTextualApp(App[int]):
         iem_style = "bold #22C55E" if e.iem_ok else "bold #EF4444"
         iem_lbl = f"SEALED ({e.iem_intact}/{e.iem_total})" if e.iem_ok else f"ALERT ({e.iem_intact}/{e.iem_total})"
         if e.circuit_state == "OPEN":
-            cb_style, cb_lbl = "bold #EF4444", "OPEN (TRIPPED)"
+            kind_lbl = (e.circuit_trip_kind or "TRIPPED").upper()
+            cd_str = f" · {e.circuit_cooldown_remaining_s}s" if e.circuit_cooldown_remaining_s > 0 else ""
+            cb_style = "bold #F59E0B" if e.circuit_trip_kind == "latency" else "bold #EF4444"
+            cb_lbl = f"OPEN ({kind_lbl}{cd_str})"
         elif e.circuit_state == "HALF-OPEN":
-            cb_style, cb_lbl = "bold #F59E0B", "HALF-OPEN"
+            cb_style, cb_lbl = "bold #FACC15", "HALF-OPEN (RETRY)"
         else:
             cb_style, cb_lbl = "bold #22C55E", "CLOSED (NOMINAL)"
         cl.append("IEM: ", style="#94A3B8")
@@ -572,12 +607,11 @@ class FrugalTextualApp(App[int]):
         cr = Text()
         rps = e.measured_rps()
         ratio = (rps / e.rps_cap) if e.rps_cap > 0 else 0.0
-        bars = max(0, min(8, round(ratio * 8)))
-        bar_str = ("|" * bars) + ("." * (8 - bars))
+        meter = render_block_meter(rps, e.rps_cap, width=8)
         rate_style = "#EF4444" if ratio >= 0.9 else ("#F59E0B" if ratio >= 0.7 else ("#22C55E" if rps > 0 else "#64748B"))
         cr.append("RATE: ", style="#94A3B8")
         cr.append(f"{rps:.1f}/{e.rps_cap:.1f} RPS ", style=f"bold {rate_style}")
-        cr.append(f"[{bar_str}]", style=rate_style)
+        cr.append(meter, style=rate_style)
         self.query_one("#hdr-center-right", Static).update(cr)
 
         right = Text()
@@ -586,8 +620,14 @@ class FrugalTextualApp(App[int]):
         hpct_style = "#64748B" if hpct is None else ("bold #22C55E" if hpct >= 80 else ("bold #F59E0B" if hpct >= 50 else "bold #EF4444"))
         is_busy = bool(e.active_tool_id or e.continuous_running or e.igm.running or self.ctx.phase != "idle")
         blink_on = (e.tick // 2) % 2 == 0
-        if e.circuit_state == "OPEN" or e.scope_status != "OK":
+        if e.scope_status != "OK":
             dot, state_lbl, st_style = ("●" if blink_on else "○"), "HALTED", "bold #EF4444"
+        elif e.circuit_state == "OPEN" and e.circuit_trip_kind == "latency":
+            dot, state_lbl, st_style = ("●" if blink_on else "○"), "PAUSED", "bold #F59E0B"
+        elif e.circuit_state == "OPEN":
+            dot, state_lbl, st_style = ("●" if blink_on else "○"), "HALTED", "bold #EF4444"
+        elif e.circuit_state == "HALF-OPEN":
+            dot, state_lbl, st_style = ("●" if blink_on else "○"), "RECOVERING", "bold #FACC15"
         elif is_busy:
             dot, state_lbl, st_style = ("●" if blink_on else "○"), "ACTIVE", "bold #22C55E"
         else:
@@ -601,7 +641,7 @@ class FrugalTextualApp(App[int]):
         e = self.engine
         osc_widget = self.query_one("#oscilloscope-box", Static)
         avail_w = max(28, (osc_widget.size.width or 72) - 9)
-        lats = e.rolling_latencies()
+        lats = e.graph_latencies()
         wave_lines = render_latency_oscilloscope(lats, cols=avail_w, rows=4, threshold_ms=float(probe_loop.DEFAULT_MAX_LATENCY_MS))
 
         avg_ms = e.avg_latency_ms()
@@ -609,10 +649,12 @@ class FrugalTextualApp(App[int]):
         sub = Text()
         sub.append("  AVG: ", style="#64748B")
         sub.append(f"{avg_ms}ms" if avg_ms is not None else "--", style="bold #FACC15" if avg_ms is not None else "#64748B")
-        sub.append(" | ", style="#334155")
-        sub.append(f"{e.probes_in_60s()} probes/60s", style="bold #22D3EE" if lats else "#64748B")
-        sub.append(" | ", style="#334155")
-        sub.append(f"EXECUTING: {running_n}/{total_n}", style="bold #22C55E" if running_n else "#64748B")
+        sub.append(" │ ", style="#334155")
+        sub.append(f"{e.probes_in_60s()} probes/60s ({len(lats)} pts)", style="bold #22D3EE" if lats else "#64748B")
+        sub.append(" │ ", style="#334155")
+        sub.append(f"THRESH: {probe_loop.DEFAULT_MAX_LATENCY_MS}ms", style="#92400E")
+        sub.append(" │ ", style="#334155")
+        sub.append(f"EXEC: {running_n}/{total_n}", style="bold #22C55E" if running_n else "#64748B")
 
         osc_text = Text()
         for wl in wave_lines:
@@ -665,7 +707,7 @@ class FrugalTextualApp(App[int]):
         av.append(f"{len(e.error_details)}", style="bold #EF4444" if e.error_details else "#64748B")
         av_widget.update(av)
 
-        # Dynamic Swarm Tool Status Matrix from arsenal/registry.py (no fake percentages)
+        # Dynamic Swarm Tool Status Matrix with smooth Unicode block bars (no ASCII `.` / `|`)
         mat_widget = self.query_one("#swarm-matrix", Static)
         mat = Text()
         tools: list[SwarmToolState] = list(e.tool_states.values())
@@ -673,58 +715,46 @@ class FrugalTextualApp(App[int]):
             mat.append("No arsenal items registered in arsenal/live/.", style="#64748B")
         else:
             spin = SPINNER_FRAMES[e.tick % len(SPINNER_FRAMES)]
-            indet_bar, p_start, p_end = render_indeterminate_bar(e.tick, width=16)
+            pulse_bar = render_smooth_pulse_bar(e.tick, width=16)
             for idx, tool in enumerate(tools):
                 if tool.status == "EXECUTING":
-                    mat.append(f"[{spin}] ", style="bold #22D3EE")
+                    mat.append(f" {spin} ", style="bold #22D3EE")
                     mat.append(f"{fit_text(tool.tool_id, 28)} ", style="bold #FFFFFF")
-                    mat.append("[", style="#334155")
-                    if p_start > 0:
-                        mat.append(indet_bar[:p_start], style="#334155")
-                    mat.append(indet_bar[p_start:p_end], style="bold #22D3EE")
-                    if p_end < len(indet_bar):
-                        mat.append(indet_bar[p_end:], style="#334155")
-                    mat.append("] ", style="#334155")
-                    mat.append("EXECUTING ", style="bold #22D3EE")
+                    mat.append_text(pulse_bar)
+                    mat.append(" EXECUTING ", style="bold #22D3EE")
                     detail = tool.step_label or tool.target_endpoint
                     if detail:
-                        mat.append(f"- {detail}", style="#94A3B8")
+                        mat.append(f"· {detail}", style="#94A3B8")
                 elif tool.status == "COMPLETE":
-                    mat.append("[✔] ", style="bold #22C55E")
+                    mat.append(" ✔ ", style="bold #22C55E")
                     mat.append(f"{fit_text(tool.tool_id, 28)} ", style="bold #E2E8F0")
-                    mat.append("[", style="#334155")
-                    mat.append("||||||||||||||||", style="#22C55E")
-                    mat.append("] ", style="#334155")
-                    mat.append("COMPLETE  ", style="bold #22C55E")
+                    mat.append("████████████████", style="#22C55E")
+                    mat.append(" COMPLETE  ", style="bold #22C55E")
                     parts = []
                     if tool.elapsed_ms is not None:
                         parts.append(f"{tool.elapsed_ms}ms")
                     parts.append(f"{tool.findings_count} finding(s)")
                     if tool.target_endpoint:
                         parts.append(tool.target_endpoint)
-                    mat.append("- " + " · ".join(parts), style="#94A3B8")
+                    mat.append("· " + " · ".join(parts), style="#94A3B8")
                 elif tool.status == "TIMEOUT":
-                    mat.append("[⏱] ", style="bold #F59E0B")
+                    mat.append(" ⏱ ", style="bold #F59E0B")
                     mat.append(f"{fit_text(tool.tool_id, 28)} ", style="bold #F59E0B")
-                    mat.append("[", style="#334155")
-                    mat.append("----------------", style="#F59E0B")
-                    mat.append("] ", style="#334155")
-                    mat.append("TIMEOUT   ", style="bold #F59E0B")
-                    mat.append(f"- {tool.error_summary or 'bounded timeout reached'}", style="#F59E0B")
+                    mat.append("━━━━━━━━────────", style="#F59E0B")
+                    mat.append(" TIMEOUT   ", style="bold #F59E0B")
+                    mat.append(f"· {tool.error_summary or 'bounded timeout reached'}", style="#F59E0B")
                 elif tool.status == "ERROR":
-                    mat.append("[✖] ", style="bold #EF4444")
+                    mat.append(" ✖ ", style="bold #EF4444")
                     mat.append(f"{fit_text(tool.tool_id, 28)} ", style="bold #EF4444")
-                    mat.append("[", style="#334155")
-                    mat.append("XXXXXXXXXXXXXXXX", style="#EF4444")
-                    mat.append("] ", style="#334155")
-                    mat.append("ERROR     ", style="bold #EF4444")
-                    mat.append(f"- {tool.error_summary or 'execution failed'}", style="#EF4444")
+                    mat.append("▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓", style="#EF4444")
+                    mat.append(" ERROR     ", style="bold #EF4444")
+                    mat.append(f"· {tool.error_summary or 'execution failed'}", style="#EF4444")
                 else:
-                    mat.append("[◌] ", style="#475569")
+                    mat.append(" ◌ ", style="#475569")
                     mat.append(f"{fit_text(tool.tool_id, 28)} ", style="#64748B")
-                    mat.append("[................] ", style="#334155")
-                    mat.append("PENDING   ", style="#64748B")
-                    mat.append(f"- {tool.kind} ({tool.source} v{tool.version})", style="#475569")
+                    mat.append("░░░░░░░░░░░░░░░░", style="#334155")
+                    mat.append(" PENDING   ", style="#64748B")
+                    mat.append(f"· {tool.kind} ({tool.source} v{tool.version})", style="#475569")
                 if idx < len(tools) - 1:
                     mat.append("\n")
         mat_widget.update(mat)

@@ -1,0 +1,61 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "frugal"
+version = "1.4.0"
+description = "Frugal — Active Cyber Probing, Tool Coordination & Self-Learning Defensive CLI"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "textual>=1.0.0",
+    "rich>=13.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+frugal = "cli.main:app"
+
+[tool.setuptools]
+include-package-data = true
+py-modules = [
+    "config",
+    "scope",
+    "frugal_tui",
+    "frugal_cli",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = [
+    "cli*",
+    "arsenal*",
+    "benchmarks*",
+    "deploy_actor*",
+    "iem*",
+    "igm*",
+    "orchestrator*",
+    "prober*",
+    "reporter*",
+    "sandbox*",
+    "scenario_harness*",
+    "tools*",
+]
+exclude = [
+    "tests*",
+    "candidates*",
+    "reports*",
+    "lab*",
+    "Docs*",
+]
+
+[tool.setuptools.package-data]
+"cli.tui" = ["*.tcss"]
+"arsenal" = ["default/**/*"]
+"benchmarks" = ["protected/**/*", "adaptive/**/*"]
+"*" = ["scope.example.json"]

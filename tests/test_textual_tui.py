@@ -182,16 +182,72 @@ def test_engine_live_gate_callbacks_update_igm_tree(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(not HAS_TEXTUAL, reason="textual not installed in this interpreter")
-def test_oscilloscope_empty_vs_populated() -> None:
-    empty_lines = render_latency_oscilloscope([], cols=48, rows=4)
+def test_oscilloscope_braille_threshold_and_persistence() -> None:
+    empty_lines = render_latency_oscilloscope([], cols=48, rows=4, threshold_ms=3000.0)
     assert len(empty_lines) == 4
-    assert "awaiting real probe latency" in "".join(ln.plain for ln in empty_lines)
+    empty_combined = "".join(ln.plain for ln in empty_lines)
+    # Uses Unicode Braille cells even for baseline/threshold, no ASCII dot/pipe fillers
+    assert any(0x2800 <= ord(ch) <= 0x28FF for ch in empty_combined)
+    assert "awaiting real probe" not in empty_combined
 
-    live_lines = render_latency_oscilloscope([120, 480, 910, 320], cols=36, rows=4)
+    live_lines = render_latency_oscilloscope([420, 1280, 2650, 3450, 910], cols=36, rows=4, threshold_ms=3000.0)
     assert len(live_lines) == 4
     combined = "".join(ln.plain for ln in live_lines)
     assert "0ms" in live_lines[-1].plain
     assert any(0x2800 <= ord(ch) <= 0x28FF for ch in combined)
+
+
+def test_engine_health_decoupled_from_latency_cb_trip_and_graph_persists(tmp_path: Path) -> None:
+    import time as _t
+    from orchestrator import probe_loop
+
+    ctx = _make_configured_ctx(tmp_path)
+    engine = LiveTelemetryEngine(ctx)
+    engine.push_sandbox_health(True, "docker 29 · python:3.12-slim")
+    for lat in (420, 810, 1150, 1340, 3400):
+        engine.push_telemetry({
+            "kind": "health",
+            "item_id": "http_endpoint_enum",
+            "latency_ms": lat,
+            "status_code": 200,
+            "url": "http://10.211.55.10:8080/",
+        })
+    engine.step_tick()
+    assert engine.probes_pass == 5 and engine.probes_err == 0
+    assert engine.health_pct() == 100
+
+    # Simulate a latency-triggered circuit breaker trip with 25s cooldown remaining
+    st = probe_loop.default_probe_state()
+    st.update({
+        "pass_count": 3,
+        "circuit_open": True,
+        "circuit_trip_kind": "latency",
+        "circuit_reason": "Sustained target latency (2 consecutive requests > 3000ms)",
+        "circuit_tripped_epoch": _t.time() - 5.0,
+        "circuit_cooldown_s": 30,
+        "recent_latencies": [420, 810, 1150, 1340, 3400],
+    })
+    probe_loop.save_probe_state(st, ctx.probe_state_path)
+    engine.refresh_from_disk()
+    engine.step_tick()
+
+    assert engine.circuit_state == "OPEN"
+    assert engine.circuit_trip_kind == "latency"
+    assert engine.circuit_cooldown_remaining_s > 0
+    # Health MUST NOT slam to 0% on a latency CB trip when pass rate is 100%
+    assert engine.health_pct() == 85
+    # Persisted graph series stays intact after CB trip
+    assert len(engine.graph_latencies()) == 5
+    phase, detail, tone, _ = engine.status_widget_state()
+    assert "PAUSED (LATENCY)" in phase and "retry in" in detail and tone == "igm"
+
+    # Once cooldown expires, CB transitions automatically to HALF-OPEN
+    st["circuit_tripped_epoch"] = _t.time() - 35.0
+    probe_loop.save_probe_state(st, ctx.probe_state_path)
+    engine.refresh_from_disk()
+    engine.step_tick()
+    assert engine.circuit_state == "HALF-OPEN"
+    assert engine.circuit_cooldown_remaining_s == 0
 
 
 @pytest.mark.skipif(not HAS_TEXTUAL, reason="textual not installed in this interpreter")

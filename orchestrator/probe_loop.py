@@ -29,9 +29,12 @@ ANGLE_PRESETS: tuple[dict, ...] = (
 )
 
 DEFAULT_MAX_LATENCY_MS = 3000
+DEFAULT_MAX_LATENCY_STREAK = 2
 DEFAULT_MAX_5XX_STREAK = 3
 DEFAULT_MAX_CONN_ERRORS = 2
+DEFAULT_CB_COOLDOWN_S = 30
 MAX_AUDIT_EVENTS = 50
+MAX_RECENT_LATENCIES = 60
 
 
 def utc_now_iso() -> str:
@@ -41,9 +44,12 @@ def utc_now_iso() -> str:
 def default_probe_state() -> dict:
     return {
         "pass_count": 0, "rotation_index": 0, "angle_index": 0,
-        "circuit_open": False, "circuit_reason": None, "circuit_tripped_at": None,
+        "circuit_open": False, "circuit_reason": None, "circuit_trip_kind": None,
+        "circuit_tripped_at": None, "circuit_tripped_epoch": None,
+        "circuit_cooldown_s": DEFAULT_CB_COOLDOWN_S,
         "consecutive_failures": 0, "last_pass_at": None,
-        "last_target": None, "last_item_id": None, "last_angle": None, "audit_events": [],
+        "last_target": None, "last_item_id": None, "last_angle": None,
+        "recent_latencies": [], "audit_events": [],
     }
 
 
@@ -73,10 +79,53 @@ def _append_audit(state: dict, event_type: str, detail: str) -> None:
 
 def reset_circuit_breaker(state_path: Path = config.PROBE_STATE_FILE) -> dict:
     state = load_probe_state(state_path)
-    state.update({"circuit_open": False, "circuit_reason": None, "circuit_tripped_at": None, "consecutive_failures": 0})
+    state.update({
+        "circuit_open": False, "circuit_reason": None, "circuit_trip_kind": None,
+        "circuit_tripped_at": None, "circuit_tripped_epoch": None, "consecutive_failures": 0,
+    })
     _append_audit(state, "circuit_reset", "Operator explicitly reset circuit breaker.")
     save_probe_state(state, state_path)
     return state
+
+
+def classify_trip_kind(reason: str | None) -> str | None:
+    if not reason:
+        return None
+    low = reason.lower()
+    if "latency" in low or "slow" in low or "timeout" in low:
+        return "latency"
+    if "unreachable" in low or "connection" in low:
+        return "unreachable"
+    return "errors"
+
+
+def get_circuit_breaker_status(state: dict, *, now: float | None = None) -> dict:
+    """Compute live circuit breaker state (`CLOSED` | `OPEN` | `HALF-OPEN`) and cooldown."""
+    if not state.get("circuit_open"):
+        if int(state.get("consecutive_failures", 0)) > 0:
+            return {
+                "state": "HALF-OPEN",
+                "trip_kind": state.get("circuit_trip_kind"),
+                "reason": str(state.get("circuit_reason") or "prior failure"),
+                "cooldown_remaining_s": 0,
+            }
+        return {"state": "CLOSED", "trip_kind": None, "reason": "", "cooldown_remaining_s": 0}
+
+    now_ts = time.time() if now is None else float(now)
+    tripped_ep = state.get("circuit_tripped_epoch")
+    cooldown_s = int(state.get("circuit_cooldown_s") or DEFAULT_CB_COOLDOWN_S)
+    trip_kind = state.get("circuit_trip_kind") or classify_trip_kind(state.get("circuit_reason"))
+    reason = str(state.get("circuit_reason") or "Circuit breaker tripped")
+
+    if tripped_ep is None:
+        # Legacy state file without epoch -> remain OPEN until explicit reset
+        return {"state": "OPEN", "trip_kind": trip_kind, "reason": reason, "cooldown_remaining_s": cooldown_s}
+
+    elapsed = max(0.0, now_ts - float(tripped_ep))
+    remaining = max(0, int(round(cooldown_s - elapsed)))
+    if remaining <= 0:
+        return {"state": "HALF-OPEN", "trip_kind": trip_kind, "reason": reason, "cooldown_remaining_s": 0}
+    return {"state": "OPEN", "trip_kind": trip_kind, "reason": reason, "cooldown_remaining_s": remaining}
 
 
 def select_next_angle(angle_index: int) -> dict:
@@ -111,11 +160,19 @@ def evaluate_target_health(
     health_events: list[dict],
     *,
     max_latency_ms: int = DEFAULT_MAX_LATENCY_MS,
+    max_latency_streak: int = DEFAULT_MAX_LATENCY_STREAK,
     max_5xx_streak: int = DEFAULT_MAX_5XX_STREAK,
     max_conn_errors: int = DEFAULT_MAX_CONN_ERRORS,
 ) -> tuple[bool, str | None]:
-    """Return (healthy, trip_reason) from per-probe HTTP/latency telemetry."""
-    streak_5xx = conn_errors = 0
+    """Return (healthy, trip_reason) from per-probe HTTP/latency telemetry.
+
+    Differentiates normal sequential multi-endpoint sweeps (where one isolated
+    request may jitter slightly over `max_latency_ms`) from sustained latency
+    degradation (`max_latency_streak` consecutive slow requests) or severe
+    single-request stalls (`> 2 * max_latency_ms`).
+    """
+    streak_5xx = conn_errors = latency_streak = 0
+    extreme_latency_ms = max_latency_ms * 2
     for ev in health_events:
         code, latency = int(ev.get("status_code", 0)), int(ev.get("latency_ms", 0))
         conn_errors = (conn_errors + 1) if code == 0 else 0
@@ -124,8 +181,11 @@ def evaluate_target_health(
         streak_5xx = (streak_5xx + 1) if 500 <= code <= 599 else 0
         if streak_5xx >= max_5xx_streak:
             return False, f"Target returned {streak_5xx} consecutive 5xx responses."
-        if latency > max_latency_ms:
-            return False, f"Target latency spike detected ({latency}ms > {max_latency_ms}ms)."
+        if latency > extreme_latency_ms:
+            return False, f"Target severe latency spike ({latency}ms > {extreme_latency_ms}ms)."
+        latency_streak = (latency_streak + 1) if latency > max_latency_ms else 0
+        if latency_streak >= max_latency_streak:
+            return False, f"Sustained target latency ({latency_streak} consecutive requests > {max_latency_ms}ms, last {latency}ms)."
     return True, None
 
 
@@ -149,11 +209,20 @@ def run_probe_pass(
 ) -> dict:
     """Execute one rotating, angle-shifted probe pass with circuit-breaker checks."""
     state = load_probe_state(state_path)
-    if state.get("circuit_open"):
+    cb = get_circuit_breaker_status(state)
+    was_half_open = bool(state.get("circuit_open") and cb["state"] == "HALF-OPEN")
+    if state.get("circuit_open") and cb["state"] == "OPEN":
+        rem = cb["cooldown_remaining_s"]
+        kind_lbl = (cb["trip_kind"] or "error").upper()
         return {
-            "ok": False, "circuit_open": True, "state": state,
-            "error": f"Circuit breaker is OPEN ({state.get('circuit_reason')}). Run `frugal probe status --reset-breaker` to resume.",
+            "ok": False, "circuit_open": True, "cooldown_remaining_s": rem, "state": state,
+            "error": (
+                f"Circuit breaker OPEN ({kind_lbl}, retry in {rem}s): {state.get('circuit_reason')}. "
+                "Run `frugal probe status --reset-breaker` to resume immediately."
+            ),
         }
+    if was_half_open and on_event:
+        on_event("ℹ Circuit breaker HALF-OPEN: running recovery probe pass...")
 
     active_policy = scope_policy if scope_policy is not None else scope.load_scope(scope_path)
     raw_target = target or resolve_default_target(active_policy)
@@ -202,17 +271,41 @@ def run_probe_pass(
         save_probe_state(state, state_path)
         return {"ok": False, "circuit_open": False, "result": result, "angle": angle, "state": state}
 
+    # Persist real per-probe latency samples for cross-session/post-trip Braille graphing
+    hevs = result.get("health_events") or []
+    if hevs:
+        recent = list(state.get("recent_latencies") or [])
+        for hev in hevs:
+            lat_val = int(hev.get("latency_ms", 0))
+            if lat_val > 0:
+                recent.append(lat_val)
+        state["recent_latencies"] = recent[-MAX_RECENT_LATENCIES:]
+
     healthy, trip_reason = evaluate_target_health(
-        result.get("health_events") or [], max_latency_ms=max_latency_ms, max_5xx_streak=max_5xx_streak
+        hevs, max_latency_ms=max_latency_ms, max_5xx_streak=max_5xx_streak
     )
     if not healthy:
+        trip_kind = classify_trip_kind(trip_reason)
         state.update({
-            "circuit_open": True, "circuit_reason": trip_reason,
+            "circuit_open": True,
+            "circuit_reason": trip_reason,
+            "circuit_trip_kind": trip_kind,
             "circuit_tripped_at": utc_now_iso(),
+            "circuit_tripped_epoch": time.time(),
+            "circuit_cooldown_s": int(state.get("circuit_cooldown_s") or DEFAULT_CB_COOLDOWN_S),
             "consecutive_failures": int(state.get("consecutive_failures", 0)) + 1,
         })
-        _append_audit(state, "circuit_tripped", f"{selected['id']} on {chosen_target}: {trip_reason}")
+        _append_audit(state, "circuit_tripped", f"[{trip_kind}] {selected['id']} on {chosen_target}: {trip_reason}")
     else:
+        if was_half_open or state.get("circuit_open"):
+            state.update({
+                "circuit_open": False,
+                "circuit_reason": None,
+                "circuit_trip_kind": None,
+                "circuit_tripped_at": None,
+                "circuit_tripped_epoch": None,
+            })
+            _append_audit(state, "circuit_recovered", f"HALF-OPEN recovery pass succeeded ({selected['id']}).")
         state["consecutive_failures"] = 0
         _append_audit(
             state, "pass_complete",

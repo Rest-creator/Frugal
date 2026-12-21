@@ -155,7 +155,10 @@ class LiveTelemetryEngine:
         self.probes_pass: int = 0
         self.probes_err: int = 0
         self.circuit_state: str = "CLOSED"  # "CLOSED" | "OPEN" | "HALF-OPEN"
+        self.circuit_trip_kind: str | None = None  # "latency" | "errors" | "unreachable" | None
         self.circuit_reason: str = ""
+        self.circuit_cooldown_remaining_s: int = 0
+        self._last_probe_state: dict[str, Any] = probe_loop.default_probe_state()
         self.continuous_running: bool = False
         self.active_tool_id: str | None = None
         self.active_step_label: str = ""
@@ -164,8 +167,9 @@ class LiveTelemetryEngine:
         self.last_finding_ts: float = 0.0
         self.last_report_path: str = ""
 
-        # Real rolling 60s probe latencies: (monotonic_ts, latency_ms, status_code)
+        # Real rolling 60s samples for RPS + persisted latency history for Braille graph
         self.latency_samples: deque[tuple[float, int, int]] = deque(maxlen=600)
+        self.latency_history: deque[int] = deque(maxlen=120)
 
         # Dynamic arsenal tools keyed by ID (preserves registry order)
         self.arsenal_items: list[dict[str, Any]] = []
@@ -316,11 +320,19 @@ class LiveTelemetryEngine:
         return changed
 
     def step_tick(self) -> bool:
-        """Advance animation tick, drain backend queue, and prune 60s rolling window."""
+        """Advance animation tick, drain backend queue, update live CB cooldown, and prune 60s RPS window."""
         self.tick += 1
         changed = self.drain_queue()
         self._prune_latency_window()
+        self._refresh_cb_countdown()
         return changed
+
+    def _refresh_cb_countdown(self) -> None:
+        cb = probe_loop.get_circuit_breaker_status(self._last_probe_state)
+        self.circuit_state = cb["state"]
+        self.circuit_trip_kind = cb["trip_kind"]
+        self.circuit_reason = cb["reason"]
+        self.circuit_cooldown_remaining_s = int(cb["cooldown_remaining_s"])
 
     def _prune_latency_window(self) -> None:
         cutoff = time.monotonic() - self.ROLLING_WINDOW_S
@@ -365,6 +377,8 @@ class LiveTelemetryEngine:
             lat = max(0, int(payload.get("latency_ms", 0)))
             code = int(payload.get("status_code", 0))
             self.latency_samples.append((now, lat, code))
+            if lat > 0:
+                self.latency_history.append(lat)
             self.probes_total += 1
             if code == 0 or code >= 500:
                 self.probes_err += 1
@@ -434,17 +448,16 @@ class LiveTelemetryEngine:
                 self.scope_reason = reason
 
         st = probe_loop.load_probe_state(self.ctx.probe_state_path)
+        self._last_probe_state = st
         self.sweeps = int(st.get("pass_count", 0))
         self.cycle_no = self.sweeps
-        if st.get("circuit_open"):
-            self.circuit_state = "OPEN"
-            self.circuit_reason = str(st.get("circuit_reason") or "Circuit breaker tripped")
-        elif int(st.get("consecutive_failures", 0)) > 0:
-            self.circuit_state = "HALF-OPEN"
-            self.circuit_reason = f"{st.get('consecutive_failures')} consecutive failure(s)"
-        else:
-            self.circuit_state = "CLOSED"
-            self.circuit_reason = ""
+        self._refresh_cb_countdown()
+
+        # Seed persisted real latencies from probe_state.json if our in-memory graph is still empty
+        if not self.latency_history and st.get("recent_latencies"):
+            for val in st["recent_latencies"][-120:]:
+                if isinstance(val, (int, float)) and val > 0:
+                    self.latency_history.append(int(val))
 
         # Seed real historical audit events from probe_state.json once (never fabricated)
         if seed_audit:
@@ -634,6 +647,8 @@ class LiveTelemetryEngine:
                 lat = max(0, int(hev.get("latency_ms", 0)))
                 code = int(hev.get("status_code", 200))
                 self.latency_samples.append((now, lat, code))
+                if lat > 0:
+                    self.latency_history.append(lat)
                 self.probes_total += 1
                 if code == 0 or code >= 500:
                     self.probes_err += 1
@@ -665,8 +680,12 @@ class LiveTelemetryEngine:
         self._prune_latency_window()
         return [lat for _ts, lat, _code in self.latency_samples]
 
+    def graph_latencies(self) -> list[int]:
+        """Persisted real latency series for the Braille oscilloscope (never cleared on idle/CB trip)."""
+        return list(self.latency_history)
+
     def avg_latency_ms(self) -> int | None:
-        lats = self.rolling_latencies()
+        lats = self.graph_latencies()
         if not lats:
             return None
         return int(sum(lats) / len(lats))
@@ -687,15 +706,29 @@ class LiveTelemetryEngine:
         return len(self.latency_samples)
 
     def health_pct(self) -> int | None:
-        if self.circuit_state == "OPEN":
-            return 0
+        """Execution health computed from real probe pass ratio and sandbox runtime health.
+
+        Decoupled from circuit breaker pause state: a latency-triggered CB trip with
+        high probe pass rate reflects degraded latency (e.g. 85%) rather than 0%.
+        """
         if self.sandbox_ok is False:
             return 0
         if self.probes_total > 0:
-            return max(0, min(100, round((self.probes_pass / self.probes_total) * 100)))
-        if self.sandbox_ok is True:
-            return 100
-        return None
+            base = max(0, min(100, round((self.probes_pass / self.probes_total) * 100)))
+        elif self.sandbox_ok is True:
+            base = 100
+        else:
+            return None
+
+        if self.circuit_state == "OPEN":
+            if self.circuit_trip_kind == "latency":
+                return max(50, base - 15)
+            if self.circuit_trip_kind == "unreachable":
+                return min(base, 25)
+            return max(20, base - 35)
+        if self.circuit_state == "HALF-OPEN":
+            return max(60, base - 10)
+        return base
 
     def running_tool_count(self) -> tuple[int, int]:
         running = sum(1 for st in self.tool_states.values() if st.status == "EXECUTING")
@@ -705,7 +738,13 @@ class LiveTelemetryEngine:
         """Return `(phase_label, detail_line, accent_tone, elapsed_s)` for the Claude-style status widget."""
         elapsed_s = int(max(0.0, time.monotonic() - self.activity_started_at)) if self.activity_started_at else 0
         if self.circuit_state == "OPEN":
-            return "CIRCUIT OPEN", self.circuit_reason or "Breaker tripped", "alert", elapsed_s
+            kind_lbl = (self.circuit_trip_kind or "fault").upper()
+            cd = self.circuit_cooldown_remaining_s
+            detail = f"retry in {cd}s • {self.circuit_reason}" if cd > 0 else self.circuit_reason
+            tone = "igm" if self.circuit_trip_kind == "latency" else "alert"
+            return f"CB PAUSED ({kind_lbl})", detail, tone, elapsed_s
+        if self.circuit_state == "HALF-OPEN" and not self.active_tool_id:
+            return "CB HALF-OPEN", "cooldown elapsed • ready for recovery probe", "igm", elapsed_s
         if self.scope_status != "OK":
             return "SCOPE HALTED", self.scope_reason, "alert", elapsed_s
         if self.igm.running or self.ctx.phase in ("igm", "iem"):
