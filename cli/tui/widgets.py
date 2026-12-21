@@ -92,6 +92,44 @@ def match_slash_autocomplete(prefix: str, *, extra_ids: Sequence[str] = ()) -> l
     return [(tok, desc) for tok, desc in pool if tok.lower().startswith(arg_prefix.lower())][:8]
 
 
+def apply_tab_completion(cmd_buf: str, *, extra_ids: Sequence[str] = ()) -> str:
+    """Apply the top `/` autocomplete match to `cmd_buf`, preserving earlier tokens."""
+    matches = match_slash_autocomplete(cmd_buf, extra_ids=extra_ids)
+    if not matches:
+        return cmd_buf
+    tok = matches[0][0]
+    if tok.startswith("/"):
+        return tok + " "
+    if cmd_buf.endswith(" "):
+        return cmd_buf + tok + " "
+    return cmd_buf.rsplit(" ", 1)[0] + " " + tok + " "
+
+
+def window_slice(total: int, selected: int, visible: int) -> tuple[int, int, int]:
+    """Return `(clamped_selected, start, end)` keeping `selected` inside a `visible`-row window."""
+    if total <= 0 or visible <= 0:
+        return 0, 0, 0
+    clamped = max(0, min(selected, total - 1))
+    start = max(0, clamped - visible + 1)
+    end = min(total, start + visible)
+    return clamped, start, end
+
+
+def modal_slice(lines: Sequence[str], scroll: int, visible: int) -> tuple[list[str], int, str]:
+    """Return `(visible_lines, clamped_scroll, right_hint)` for a scrollable modal body."""
+    total = len(lines)
+    if visible <= 0 or total == 0:
+        return [], 0, "Esc/Enter: close"
+    max_scroll = max(0, total - visible)
+    clamped = max(0, min(scroll, max_scroll))
+    shown = list(lines[clamped : clamped + visible])
+    if max_scroll > 0:
+        hint = f"{clamped + 1}-{clamped + len(shown)}/{total} · ↑↓:scroll Esc:close"
+    else:
+        hint = "Esc/Enter: close"
+    return shown, clamped, hint
+
+
 def format_gate_bar(verdict: dict | None, width: int) -> str:
     """Compact single-line 4-Gate IEM Safety Pipeline summary."""
     gates = [
@@ -176,21 +214,25 @@ def draw_modal(
     title: str,
     lines: Sequence[str],
     *,
+    scroll: int = 0,
     border_attr: int = 0,
     title_attr: int = 0,
     text_attr: int = 0,
-) -> None:
-    """Draw a centered modal overlay box for incident or verdict inspection."""
+) -> int:
+    """Draw a centered scrollable modal overlay box; returns clamped scroll offset."""
     max_y, max_x = win.getmaxyx()
     mw = min(max_x - 6, max(56, int(max_x * 0.76)))
     mh = min(max_y - 4, max(10, len(lines) + 4))
     my = max(1, (max_y - mh) // 2)
     mx = max(2, (max_x - mw) // 2)
-    draw_box(win, my, mx, mh, mw, title, right_hint="Esc/Enter: close", border_attr=border_attr, title_attr=title_attr)
+    visible = max(1, mh - 2)
+    shown, clamped, hint = modal_slice(lines, scroll, visible)
+    draw_box(win, my, mx, mh, mw, title, right_hint=hint, border_attr=border_attr, title_attr=title_attr)
     inner_w = mw - 4
-    for idx in range(mh - 2):
-        line = lines[idx] if idx < len(lines) else ""
+    for idx in range(visible):
+        line = shown[idx] if idx < len(shown) else ""
         safe_addstr(win, my + 1 + idx, mx + 2, fit_text(line, inner_w), text_attr)
+    return clamped
 
 
 def draw_autocomplete_popup(

@@ -29,6 +29,7 @@ from .commands import (
 )
 from .mascot import format_active_arsenal_row, render_mascot_block
 from .widgets import (
+    apply_tab_completion,
     draw_autocomplete_popup,
     draw_box,
     draw_modal,
@@ -36,6 +37,7 @@ from .widgets import (
     format_gate_bar,
     match_slash_autocomplete,
     safe_addstr,
+    window_slice,
 )
 
 SPINNER_FRAMES = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
@@ -49,14 +51,20 @@ class _TuiApp:
         self.bg_stop = threading.Event()
         self.bg_thread: threading.Thread | None = None
         self.bg_running = False
+        self._cmd_running = False
         self.busy_label: str | None = None
         self.selected_inc = 0
         self.cmd_mode = False
         self.cmd_buf = ""
         self.modal_title: str | None = None
         self.modal_lines: list[str] = []
+        self.modal_scroll = 0
         self.frame = 0
         self.iem_ok, self.iem_count = check_iem_integrity()
+        self._snap_ttl = 0.5
+        self._snap_ts = 0.0
+        self._snap_dirty = True
+        self._snap: tuple[dict | None, dict, list[dict], list[dict], list, list] = (None, {}, [], [], [], [])
 
         self.ctx.start_bg_prober = self._start_bg
         self.ctx.stop_bg_prober = self._stop_bg
@@ -70,6 +78,39 @@ class _TuiApp:
             self.ctx.active_step_label = step_label
             self.ctx.phase_subtitle = f"{item_id} · {step_label}"
 
+    def _invalidate_snapshot(self) -> None:
+        with self.lock:
+            self._snap_dirty = True
+
+    def _load_snapshot(self, *, force: bool = False) -> tuple[dict | None, dict, list[dict], list[dict], list, list]:
+        now = time.monotonic()
+        with self.lock:
+            needs = force or self._snap_dirty or (now - self._snap_ts) >= self._snap_ttl
+            cached = self._snap
+        if not needs:
+            return cached
+        pol = scope.load_scope(self.ctx.scope_path)
+        st = probe_loop.load_probe_state(self.ctx.probe_state_path)
+        incs = incident_ledger.query_incidents(ledger_path=self.ctx.ledger_path)
+        ars = arsenal_registry.list_arsenal(default_dir=self.ctx.arsenal_default_dir, live_dir=self.ctx.arsenal_live_dir)
+        reqs = sorted(self.ctx.candidates_dir.glob("UPGRADE_REQUEST-*.json")) if self.ctx.candidates_dir.exists() else []
+        verdicts = sorted(self.ctx.verdicts_dir.glob("VERDICT-*.json")) if self.ctx.verdicts_dir.exists() else []
+        snap = (pol, st, incs, ars, reqs, verdicts)
+        with self.lock:
+            self._snap = snap
+            self._snap_ts = now
+            self._snap_dirty = False
+        return snap
+
+    def _autocomplete_ids(self) -> list[str]:
+        _, _, incs, ars, reqs, verdicts = self._load_snapshot()
+        return (
+            [p.stem for p in reqs]
+            + [a["id"] for a in ars]
+            + [v.stem for v in verdicts]
+            + [i["incident_id"] for i in incs]
+        )
+
     def _clear_active_state(self) -> None:
         with self.lock:
             self.ctx.active_arsenal_id = None
@@ -78,6 +119,7 @@ class _TuiApp:
             self.ctx.phase_started_at = None
             self.ctx.phase_subtitle = ""
             self.busy_label = None
+            self._snap_dirty = True
 
     def _log(self, msg: str) -> None:
         stamp = time.strftime("%H:%M:%S")
@@ -132,20 +174,34 @@ class _TuiApp:
         return "Background prober stopped."
 
     def _run_async_cmd(self, raw: str) -> None:
+        with self.lock:
+            if self._cmd_running:
+                self.events.append(f"[{time.strftime('%H:%M:%S')}] Busy — wait for current command to finish before running `{raw}`.")
+                return
+            self._cmd_running = True
+            self.busy_label = f"Running {raw}..."
+            self.ctx.phase = "probing" if raw.startswith("/probe") else ("igm" if raw.startswith("/upgrades eval") else "idle")
+            self.ctx.phase_started_at = time.monotonic()
+            self.ctx.phase_subtitle = raw
+
         def _job() -> None:
-            with self.lock:
-                self.busy_label = f"Running {raw}..."
-                self.ctx.phase = "probing" if raw.startswith("/probe") else ("igm" if raw.startswith("/upgrades eval") else "idle")
-                self.ctx.phase_started_at = time.monotonic()
-                self.ctx.phase_subtitle = raw
-            res = execute_slash_command(raw, self.ctx)
-            self._clear_active_state()
-            if res.summary:
-                self._log(res.summary)
-            if res.modal_title:
+            try:
+                res = execute_slash_command(raw, self.ctx)
+            except Exception as exc:
+                self._log(f"Command error ({raw}): {exc}")
+            else:
+                if res.summary:
+                    self._log(res.summary)
+                if res.modal_title:
+                    with self.lock:
+                        self.modal_title = res.modal_title
+                        self.modal_lines = list(res.modal_lines)
+                        self.modal_scroll = 0
+            finally:
                 with self.lock:
-                    self.modal_title = res.modal_title
-                    self.modal_lines = list(res.modal_lines)
+                    self._cmd_running = False
+                self._clear_active_state()
+
         threading.Thread(target=_job, daemon=True).start()
 
     def _init_colors(self) -> dict[str, int]:
@@ -178,11 +234,7 @@ class _TuiApp:
             stdscr.refresh()
             return
 
-        pol = scope.load_scope(self.ctx.scope_path)
-        st = probe_loop.load_probe_state(self.ctx.probe_state_path)
-        incs = incident_ledger.query_incidents(ledger_path=self.ctx.ledger_path)
-        ars = arsenal_registry.list_arsenal(default_dir=self.ctx.arsenal_default_dir, live_dir=self.ctx.arsenal_live_dir)
-        reqs = sorted(self.ctx.candidates_dir.glob("UPGRADE_REQUEST-*.json")) if self.ctx.candidates_dir.exists() else []
+        pol, st, incs, ars, reqs, _verdicts = self._load_snapshot()
 
         # Top status bar (row 0)
         tgt_txt = (pol.get("allowlisted_urls") or pol.get("allowlisted_hosts") or ["unconfigured"])[0] if pol else "unconfigured"
@@ -241,16 +293,15 @@ class _TuiApp:
         high = sum(1 for i in incs if i.get("severity") == "high" and i.get("status") == "open")
         med = sum(1 for i in incs if i.get("severity") == "medium" and i.get("status") == "open")
         mit = sum(1 for i in incs if i.get("status") == "mitigated")
-        safe_addstr(stdscr, p2_y + 1, 2, fit_text(f"CRIT:{crit} HIGH:{high} MED:{med} | OPEN:{len(incs)-mit} MIT:{mit}", p2_lw - 4), c["amber"])
-        self.selected_inc = min(self.selected_inc, max(0, len(incs) - 1))
         tbl_h = max(1, p2_h - 3)
-        for idx in range(tbl_h):
-            if idx >= len(incs):
-                break
-            inc = incs[idx]
+        self.selected_inc, inc_start, inc_end = window_slice(len(incs), self.selected_inc, tbl_h)
+        pos_tag = f" [{self.selected_inc + 1}/{len(incs)}]" if len(incs) > tbl_h else ""
+        safe_addstr(stdscr, p2_y + 1, 2, fit_text(f"CRIT:{crit} HIGH:{high} MED:{med} | OPEN:{len(incs)-mit} MIT:{mit}{pos_tag}", p2_lw - 4), c["amber"])
+        for row_idx, inc_idx in enumerate(range(inc_start, inc_end)):
+            inc = incs[inc_idx]
             row_txt = f"{inc['incident_id'][:12]} {inc['severity'][:4].upper():<4} x{inc.get('occurrence_count',1):<2} {inc['tool_id'][:10]:<10} {inc['location']}"
-            attr = c["sel"] if idx == self.selected_inc else (c["red"] if inc["severity"] in ("critical", "high") else c["white"])
-            safe_addstr(stdscr, p2_y + 2 + idx, 2, fit_text(row_txt, p2_lw - 4), attr)
+            attr = c["sel"] if inc_idx == self.selected_inc else (c["red"] if inc["severity"] in ("critical", "high") else c["white"])
+            safe_addstr(stdscr, p2_y + 2 + row_idx, 2, fit_text(row_txt, p2_lw - 4), attr)
 
         # Pane 2 Right: Arsenal & Upgrade Pipeline (with live active-tool highlighting)
         draw_box(stdscr, p2_y, p2_lw, p2_h, p2_rw, "³ ARSENAL & UPGRADE PIPELINE", right_hint="u:eval", border_attr=c["cyan"], title_attr=c["green"])
@@ -281,7 +332,7 @@ class _TuiApp:
         prompt_y = max_y - 1
         if self.cmd_mode:
             safe_addstr(stdscr, prompt_y, 0, fit_text(f"frugal > {self.cmd_buf}▌", max_x - 1), c["green"])
-            matches = match_slash_autocomplete(self.cmd_buf, extra_ids=[p.stem for p in reqs] + [a["id"] for a in ars])
+            matches = match_slash_autocomplete(self.cmd_buf, extra_ids=self._autocomplete_ids())
             if matches:
                 draw_autocomplete_popup(stdscr, prompt_y, 2, matches, border_attr=c["cyan"], cmd_attr=c["green"], hint_attr=c["dim"])
         else:
@@ -289,7 +340,15 @@ class _TuiApp:
 
         if self.modal_title:
             with self.lock:
-                draw_modal(stdscr, self.modal_title, self.modal_lines, border_attr=c["green"], title_attr=c["white"], text_attr=c["white"])
+                self.modal_scroll = draw_modal(
+                    stdscr,
+                    self.modal_title,
+                    self.modal_lines,
+                    scroll=self.modal_scroll,
+                    border_attr=c["green"],
+                    title_attr=c["white"],
+                    text_attr=c["white"],
+                )
 
         stdscr.refresh()
 
@@ -309,7 +368,19 @@ class _TuiApp:
 
                 if self.modal_title:
                     if ch in (27, 10, 13, ord("q")):
-                        self.modal_title, self.modal_lines = None, []
+                        self.modal_title, self.modal_lines, self.modal_scroll = None, [], 0
+                    elif ch in (curses.KEY_UP, ord("k")):
+                        self.modal_scroll = max(0, self.modal_scroll - 1)
+                    elif ch in (curses.KEY_DOWN, ord("j")):
+                        self.modal_scroll += 1
+                    elif ch == curses.KEY_PPAGE:
+                        self.modal_scroll = max(0, self.modal_scroll - 10)
+                    elif ch == curses.KEY_NPAGE:
+                        self.modal_scroll += 10
+                    elif ch == curses.KEY_HOME:
+                        self.modal_scroll = 0
+                    elif ch == curses.KEY_END:
+                        self.modal_scroll = len(self.modal_lines)
                     continue
 
                 if self.cmd_mode:
@@ -327,10 +398,7 @@ class _TuiApp:
                         if not self.cmd_buf:
                             self.cmd_mode = False
                     elif ch == 9:  # Tab autocomplete
-                        matches = match_slash_autocomplete(self.cmd_buf)
-                        if matches:
-                            tok = matches[0][0]
-                            self.cmd_buf = (tok + " ") if tok.startswith("/") else (self.cmd_buf.rsplit(" ", 1)[0] + " " + tok + " ")
+                        self.cmd_buf = apply_tab_completion(self.cmd_buf, extra_ids=self._autocomplete_ids())
                     elif 32 <= ch <= 126:
                         self.cmd_buf += chr(ch)
                     continue
@@ -344,11 +412,12 @@ class _TuiApp:
                 elif ch in (curses.KEY_DOWN, ord("j")):
                     self.selected_inc += 1
                 elif ch in (10, 13):
-                    incs = incident_ledger.query_incidents(ledger_path=self.ctx.ledger_path)
+                    _, _, incs, _, _, _ = self._load_snapshot()
                     if incs and 0 <= self.selected_inc < len(incs):
                         inc = incs[self.selected_inc]
                         self.modal_title = f"Incident {inc['incident_id']}"
                         self.modal_lines = json.dumps(inc, indent=2).splitlines()
+                        self.modal_scroll = 0
                 elif ch == ord("o"):
                     self._run_async_cmd("/probe once")
                 elif ch == ord("p"):

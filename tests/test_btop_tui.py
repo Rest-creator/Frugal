@@ -24,11 +24,15 @@ from cli.tui.mascot import (  # noqa: E402
     get_status_phrase,
     render_mascot_block,
 )
+from cli.tui.app import _TuiApp  # noqa: E402
 from cli.tui.widgets import (  # noqa: E402
+    apply_tab_completion,
     build_rounded_box,
     fit_text,
     format_gate_bar,
     match_slash_autocomplete,
+    modal_slice,
+    window_slice,
 )
 
 
@@ -92,6 +96,104 @@ class TestWidgets(unittest.TestCase):
         )
         self.assertEqual(bar.count("✓"), 4)
         self.assertIn("Human", bar)
+
+    def test_tab_completion_with_dynamic_ids(self):
+        self.assertEqual(apply_tab_completion("/ta"), "/target ")
+        self.assertEqual(apply_tab_completion("/target "), "/target show ")
+        self.assertEqual(
+            apply_tab_completion("/upgrades eval UP", extra_ids=["UPGRADE_REQUEST-xyz"]),
+            "/upgrades eval UPGRADE_REQUEST-xyz ",
+        )
+        self.assertEqual(
+            apply_tab_completion("/approve VER", extra_ids=["VERDICT-123"]),
+            "/approve VERDICT-123 ",
+        )
+        self.assertEqual(apply_tab_completion("/unknown"), "/unknown")
+
+    def test_window_slice_and_modal_slice_scrolling(self):
+        self.assertEqual(window_slice(0, 3, 5), (0, 0, 0))
+        self.assertEqual(window_slice(10, 2, 5), (2, 0, 5))
+        self.assertEqual(window_slice(10, 7, 5), (7, 3, 8))
+        self.assertEqual(window_slice(10, 99, 5), (9, 5, 10))
+
+        lines = [f"line-{i}" for i in range(25)]
+        shown, scroll, hint = modal_slice(lines, 10, 5)
+        self.assertEqual(shown, ["line-10", "line-11", "line-12", "line-13", "line-14"])
+        self.assertEqual(scroll, 10)
+        self.assertIn("11-15/25", hint)
+
+        shown_end, scroll_end, _ = modal_slice(lines, 999, 5)
+        self.assertEqual(scroll_end, 20)
+        self.assertEqual(shown_end[-1], "line-24")
+
+        shown_short, scroll_short, hint_short = modal_slice(["a", "b"], 5, 5)
+        self.assertEqual(shown_short, ["a", "b"])
+        self.assertEqual(scroll_short, 0)
+        self.assertEqual(hint_short, "Esc/Enter: close")
+
+    def test_tui_async_cmd_guard_and_snapshot_cache(self):
+        import threading
+
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            gate = threading.Event()
+            started = threading.Event()
+            calls = 0
+
+            def slow_exec(item_id, target, **_kw):
+                nonlocal calls
+                calls += 1
+                started.set()
+                gate.wait(timeout=2.0)
+                return {
+                    "ok": True, "blocked": False, "item_id": item_id, "target": target,
+                    "incidents": {"created": [], "updated": [], "reopened": []},
+                    "mitigated": [], "upgrade_requests": [],
+                    "health_events": [{"status_code": 200, "latency_ms": 50}],
+                }
+
+            import scope as scope_mod
+            scope_path = t / "scope.json"
+            scope_mod.save_scope(
+                {"allowlisted_hosts": ["example.test"], "allowlisted_cidrs": [], "allowlisted_urls": [], "max_rps": 5.0, "max_concurrency": 2, "max_duration_s": 60},
+                scope_path=scope_path,
+            )
+            ctx = TuiContext(
+                scope_path=scope_path,
+                ledger_path=t / "incidents.jsonl",
+                probe_state_path=t / "probe_state.json",
+                candidates_dir=t / "candidates",
+                verdicts_dir=t / "verdicts",
+                approvals_dir=t / "approvals",
+                backups_dir=t / "backups",
+                deploy_ledger_path=t / "version_ledger.jsonl",
+                arsenal_live_dir=t / "arsenal_live",
+                probe_executor=slow_exec,
+            )
+            app = _TuiApp(ctx)
+
+            # Snapshot caching returns the same cached tuple within TTL, and refreshes after invalidate
+            s1 = app._load_snapshot()
+            s2 = app._load_snapshot()
+            self.assertIs(s1, s2)
+            app._invalidate_snapshot()
+            s3 = app._load_snapshot()
+            self.assertIsNot(s1, s3)
+
+            # Concurrent async command guard rejects overlapping runs
+            app._run_async_cmd("/probe once")
+            self.assertTrue(started.wait(timeout=1.5))
+            app._run_async_cmd("/probe once")
+            gate.set()
+            # Wait briefly for worker cleanup
+            for _ in range(40):
+                if not app._cmd_running:
+                    break
+                import time as _t
+                _t.sleep(0.05)
+            self.assertFalse(app._cmd_running)
+            self.assertEqual(calls, 1)
+            self.assertTrue(any("Busy" in ev for ev in app.events))
 
 
 class TestTuiSlashCommands(unittest.TestCase):
