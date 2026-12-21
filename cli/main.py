@@ -53,20 +53,28 @@ def cmd_tui(args: argparse.Namespace) -> int:
 
 
 def _print_cli_quickstart() -> int:
+    core_rows = [
+        ("frugal scan <target_url>", "Scan, verify true positives & write security_report.md"),
+        ("frugal verify <INC-id>", "Re-verify a single finding after patching"),
+        ("frugal verify --all", "Re-verify all open incidents (FIXED / STILL OPEN diff)"),
+        ("frugal report <target_url>", "Print latest security_report.md path (--json supported)"),
+    ]
+    ops_rows = [
+        ("frugal tui", "Launch live Textual cockpit"),
+        ("frugal target show | set", "Manage authorized fail-closed target scope"),
+        ("frugal igm status | eval", "Inspect or run IGM self-improvement pipeline"),
+        ("frugal doctor", "Check environment, Docker images & local AI CLIs"),
+    ]
     print()
-    print(f"  {tui.style('Frugal', f'1;{tui.CYAN}')}  —  High-signal security scan · verify · report")
+    print(f"  {tui.style('Frugal', f'1;{tui.EMERALD}')}  —  High-signal security scan · verify · report")
     print()
     print(f"  {tui.style('Core workflow:', tui.WHITE_BOLD)}")
-    print(f"    {tui.style('frugal scan <target_url>', tui.EMERALD):<44} Scan, verify true positives & write security_report.md")
-    print(f"    {tui.style('frugal verify <INC-id>', tui.EMERALD):<44} Re-verify a single finding after patching")
-    print(f"    {tui.style('frugal verify --all', tui.EMERALD):<44} Re-verify all open incidents (FIXED / STILL OPEN diff)")
-    print(f"    {tui.style('frugal report <target_url>', tui.EMERALD):<44} Print latest security_report.md path (--json supported)")
+    for cmd, desc in core_rows:
+        print(f"    {tui.style(f'{cmd:<28}', tui.EMERALD)}  {desc}")
     print()
     print(f"  {tui.style('Interactive & operations:', tui.WHITE_BOLD)}")
-    print(f"    {tui.style('frugal tui', tui.WHITE):<44} Launch live Textual cockpit")
-    print(f"    {tui.style('frugal target show | set', tui.WHITE):<44} Manage authorized fail-closed target scope")
-    print(f"    {tui.style('frugal igm status | eval', tui.WHITE):<44} Inspect or run IGM self-improvement pipeline")
-    print(f"    {tui.style('frugal doctor', tui.WHITE):<44} Check environment, Docker images & local AI CLIs")
+    for cmd, desc in ops_rows:
+        print(f"    {tui.style(f'{cmd:<28}', tui.WHITE)}  {desc}")
     print()
     return 0
 

@@ -50,7 +50,7 @@ def _sev_color(sev: str) -> str:
         return f"1;{tui.AMBER}"
     if s == "medium":
         return tui.AMBER
-    return tui.CYAN
+    return tui.WHITE
 
 
 def _run_url_verified_scan(args: argparse.Namespace, raw_target: str) -> int:
@@ -364,7 +364,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
 
     full = load_report_data()
     cov = full["coverage"]
-    print(tui.style("─" * 64, tui.GRAY))
+    print(tui.style("─" * 64, tui.DIM_DARK))
     if cov["has_scan"]:
         print(f"  Summary : {cov['attacks_caught']}/{cov['attacks_total']} ({cov['attack_coverage_pct']}%) attacks caught · {cov['open_loopholes']} open loophole(s)")
     print()

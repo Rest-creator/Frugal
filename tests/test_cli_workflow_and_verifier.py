@@ -278,6 +278,37 @@ class TestCliActionFirstWorkflow(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertIn("UPGRADE_REQUEST-deadbeef1234", buf.getvalue())
 
+    def test_zero_arg_tty_quickstart_and_valid_frugal_tui_attributes(self):
+        import importlib
+        import re
+        import frugal_tui
+        cli_main_mod = importlib.import_module("cli.main")
+
+        # Verify zero-arg TTY quickstart renders cleanly without AttributeError
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = cli_main_mod._print_cli_quickstart()
+        self.assertEqual(rc, 0)
+        out = buf.getvalue()
+        self.assertIn("frugal scan", out)
+        self.assertIn("frugal verify", out)
+        self.assertIn("frugal tui", out)
+
+        # Verify every `tui.<ATTR>` attribute referenced in cli/ code exists on frugal_tui
+        valid = set(dir(frugal_tui))
+        pat = re.compile(r"(?<!\.)\btui\.([A-Za-z_][A-Za-z0-9_]*)")
+        missing: list[str] = []
+        for p in sorted((ROOT / "cli").rglob("*.py")):
+            if p.name == "__init__.py":
+                continue
+            for idx, line in enumerate(p.read_text().splitlines(), 1):
+                code_part = line.split("#", 1)[0]
+                for m in pat.finditer(code_part):
+                    attr = m.group(1)
+                    if attr not in valid:
+                        missing.append(f"{p.relative_to(ROOT)}:{idx}: tui.{attr}")
+        self.assertEqual(missing, [], f"Undefined frugal_tui attributes found: {missing}")
+
 
 if __name__ == "__main__":
     unittest.main()
