@@ -79,8 +79,10 @@ def build_parser() -> argparse.ArgumentParser:
         prog="frugal",
         description="Frugal — Active Loophole Discovery & Self-Learning Defensive CLI.",
     )
-    parser.add_argument("--repl", action="store_true", help="Launch line-oriented interactive REPL instead of btop-style TUI.")
-    parser.add_argument("--tui", action="store_true", help="Launch btop-style curses TUI (default in interactive terminals).")
+    parser.add_argument("--repl", action="store_true", help="Launch line-oriented interactive REPL instead of TUI.")
+    parser.add_argument("--tui", action="store_true", help="Launch real-time Textual TUI (default in interactive terminals).")
+    parser.add_argument("--demo", action="store_true", help="Launch TUI with live simulated swarm telemetry & 4-gate IGM loop.")
+    parser.add_argument("--curses", action="store_true", help="Use legacy stdlib curses TUI instead of Textual.")
     sub = parser.add_subparsers(dest="command")
 
     sub.add_parser("status", help="Show coverage, open loopholes, pending approvals, and ready providers.").set_defaults(func=cmd_status)
@@ -241,5 +243,5 @@ def main(argv: list[str] | None = None) -> int:
             return run_session()
         from .tui import run_tui
 
-        return run_tui()
+        return run_tui(demo=bool(getattr(args, "demo", False)), use_curses=bool(getattr(args, "curses", False)))
     return int(args.func(args))

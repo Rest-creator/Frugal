@@ -1,0 +1,252 @@
+/* FRUGAL V1.4 — High-Density Pitch-Black Cyber TUI Theme */
+
+Screen {
+    background: #000000;
+    color: #E2E8F0;
+    layout: vertical;
+}
+
+/* 1. Full-width single-line Header Bar */
+#header-bar {
+    height: 1;
+    width: 100%;
+    background: #060B14;
+    color: #E2E8F0;
+    padding: 0 1;
+    layout: horizontal;
+}
+
+#hdr-left {
+    width: 2fr;
+    color: #22D3EE;
+    text-style: bold;
+}
+
+#hdr-center-left {
+    width: 2fr;
+    content-align: center middle;
+}
+
+#hdr-center-right {
+    width: 1fr;
+    content-align: center middle;
+}
+
+#hdr-right {
+    width: 1fr;
+    content-align: right middle;
+}
+
+/* Shared Panel Chrome */
+.panel {
+    background: #000000;
+    border: round #1E293B;
+    border-title-color: #22D3EE;
+    border-title-style: bold;
+    border-title-align: left;
+    border-subtitle-color: #64748B;
+    border-subtitle-align: right;
+    padding: 0 1;
+}
+
+.panel:focus-within {
+    border: round #22D3EE;
+}
+
+/* 2. Pane 1: Probe Telemetry & Live Swarm Heartbeat */
+#pane-telemetry {
+    height: 13;
+    min-height: 11;
+    width: 100%;
+    layout: vertical;
+    border-title-color: #22D3EE;
+}
+
+#telemetry-top {
+    height: 6;
+    width: 100%;
+    layout: horizontal;
+}
+
+#oscilloscope-box {
+    width: 2fr;
+    height: 100%;
+    background: #000000;
+    padding-right: 1;
+}
+
+#avatar-box {
+    width: 1fr;
+    height: 100%;
+    background: #000000;
+    border-left: solid #1E293B;
+    padding-left: 1;
+}
+
+#swarm-matrix {
+    height: 5;
+    width: 100%;
+    background: #000000;
+    border-top: solid #1E293B;
+}
+
+/* 3. Middle Row: Pane 2 (55%) + Pane 3 (45%) */
+#mid-row {
+    height: 1fr;
+    min-height: 11;
+    width: 100%;
+    layout: horizontal;
+}
+
+#pane-incidents {
+    width: 55%;
+    height: 100%;
+    layout: vertical;
+    border-title-color: #F59E0B;
+}
+
+#incident-badges {
+    height: 1;
+    width: 100%;
+    margin-bottom: 0;
+}
+
+#incident-list {
+    height: 1fr;
+    width: 100%;
+    background: #000000;
+    border: none;
+    padding: 0;
+}
+
+#incident-list > ListItem {
+    background: #000000;
+    color: #E2E8F0;
+    padding: 0;
+    height: 1;
+}
+
+#incident-list > ListItem.--highlight {
+    background: #0F172A;
+    color: #FFFFFF;
+    text-style: bold;
+}
+
+#incident-footer {
+    height: 1;
+    width: 100%;
+    color: #22D3EE;
+    border-top: solid #1E293B;
+}
+
+#pane-arsenal {
+    width: 45%;
+    height: 100%;
+    layout: vertical;
+    border-title-color: #22C55E;
+}
+
+#arsenal-body {
+    height: 1fr;
+    width: 100%;
+    background: #000000;
+    overflow-y: auto;
+}
+
+/* 4. Pane 4: Live Event Stream & Autonomous Action Log */
+#pane-events {
+    height: 9;
+    min-height: 6;
+    width: 100%;
+    border-title-color: #E2E8F0;
+}
+
+#event-log {
+    height: 1fr;
+    width: 100%;
+    background: #000000;
+    border: none;
+    padding: 0;
+    scrollbar-color: #1E293B;
+    scrollbar-background: #000000;
+}
+
+/* 5. Bottom Command Bar & Autocomplete Popup */
+#autocomplete-popup {
+    display: none;
+    layer: overlay;
+    dock: bottom;
+    margin-bottom: 1;
+    margin-left: 2;
+    width: 72;
+    max-height: 10;
+    background: #050914;
+    border: round #22D3EE;
+    border-title-color: #22C55E;
+    padding: 0 1;
+}
+
+#autocomplete-popup.visible {
+    display: block;
+}
+
+#command-bar {
+    height: 1;
+    width: 100%;
+    background: #060B14;
+    layout: horizontal;
+}
+
+#cmd-prefix {
+    width: 10;
+    color: #22C55E;
+    text-style: bold;
+}
+
+#cmd-input {
+    width: 1fr;
+    height: 1;
+    border: none;
+    background: #060B14;
+    color: #E2E8F0;
+    padding: 0;
+}
+
+#cmd-input:focus {
+    border: none;
+    background: #0A1324;
+    color: #FFFFFF;
+}
+
+/* Detail Inspection Modal */
+DetailModal {
+    align: center middle;
+    background: #000000 75%;
+}
+
+#modal-box {
+    width: 82%;
+    max-width: 108;
+    height: 78%;
+    background: #000000;
+    border: round #22D3EE;
+    border-title-color: #22C55E;
+    border-title-style: bold;
+    border-subtitle-color: #94A3B8;
+    padding: 0 1;
+    layout: vertical;
+}
+
+#modal-scroll {
+    height: 1fr;
+    width: 100%;
+    background: #000000;
+    scrollbar-color: #334155;
+    scrollbar-background: #000000;
+}
+
+#modal-content {
+    width: 100%;
+    background: #000000;
+    color: #E2E8F0;
+}

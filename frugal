@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 REPO_DIR="$(dirname "$SCRIPT_PATH")"
+if [[ -x "$REPO_DIR/.venv/bin/python" ]]; then
+    exec "$REPO_DIR/.venv/bin/python" "$REPO_DIR/frugal_cli.py" "$@"
+fi
 exec python3 "$REPO_DIR/frugal_cli.py" "$@"

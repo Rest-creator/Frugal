@@ -16,3 +16,4 @@ scope.json
 arsenal/live/
 __pycache__/
 *.pyc
+.venv/
