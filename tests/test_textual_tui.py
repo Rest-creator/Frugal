@@ -84,6 +84,13 @@ def test_zero_mock_or_demo_references_in_tui_entrypoints() -> None:
             assert token not in text, f"Forbidden mock/hardcoded token '{token}' found in {path}"
 
 
+def test_textual_css_uses_transparent_terminal_background() -> None:
+    css = (ROOT / "cli" / "tui" / "textual_app.tcss").read_text()
+    assert "#000000" not in css
+    assert "background: ansi_default;" in css
+    assert "background: transparent;" in css
+
+
 # --- Pure-Python LiveTelemetryEngine unit tests (work without Textual) ---
 
 

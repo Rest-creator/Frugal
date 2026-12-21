@@ -11,6 +11,7 @@ IGM-generated candidate scripts:
 """
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -116,6 +117,7 @@ def build_docker_command(
     pids_limit: int = config.DEFAULT_SANDBOX_PIDS_LIMIT,
     read_only_rootfs: bool = True,
     tmpfs_spec: str = config.DEFAULT_SANDBOX_TMPFS_SPEC,
+    user: str | None = None,
 ) -> list[str]:
     """Assemble the hardened `docker run` argument vector."""
     cmd = [
@@ -129,6 +131,8 @@ def build_docker_command(
         f"--memory={memory}",
         f"--network={network_mode}",
     ]
+    if user:
+        cmd.extend(["--user", user])
     if read_only_rootfs:
         cmd.append("--read-only")
     if tmpfs_spec:
@@ -180,6 +184,7 @@ def run_docker_tool(
     pids_limit: int = config.DEFAULT_SANDBOX_PIDS_LIMIT,
     read_only_rootfs: bool = True,
     tmpfs_spec: str = config.DEFAULT_SANDBOX_TMPFS_SPEC,
+    user: str | None = None,
 ) -> DockerRunResult:
     """Execute a container image with strict scope, privilege, and resource bounds."""
     scope_ok, scope_err = _check_network_scope(
@@ -225,6 +230,7 @@ def run_docker_tool(
         pids_limit=pids_limit,
         read_only_rootfs=read_only_rootfs,
         tmpfs_spec=tmpfs_spec,
+        user=user,
     )
 
     try:
@@ -261,6 +267,7 @@ def run_python_in_sandbox(
     scope_path: Path = config.SCOPE_FILE,
     cpus: str = config.DEFAULT_SANDBOX_CPUS,
     memory: str = config.DEFAULT_SANDBOX_MEMORY,
+    user: str | None = None,
 ) -> DockerRunResult:
     """Run an untrusted Python script inside an isolated, read-only container."""
     resolved_script = script_path.expanduser().resolve()
@@ -297,6 +304,10 @@ def run_python_in_sandbox(
             ),
         )
 
+    effective_user = user
+    if effective_user is None and hasattr(os, "getuid") and hasattr(os, "getgid"):
+        effective_user = f"{os.getuid()}:{os.getgid()}"
+
     container_script = "/sandbox/script.py"
     all_mounts: list[tuple[Path, str, bool]] = [(resolved_script, container_script, True)]
     if mounts:
@@ -313,4 +324,5 @@ def run_python_in_sandbox(
         timeout=timeout_s,
         cpus=cpus,
         memory=memory,
+        user=effective_user,
     )

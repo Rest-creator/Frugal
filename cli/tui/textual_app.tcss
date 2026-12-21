@@ -1,7 +1,15 @@
-/* FRUGAL V1.4 — High-Density Pitch-Black Cyber TUI Theme */
+/* FRUGAL V1.4 — Transparent High-Contrast Cyber TUI Theme
+ * Uses `ansi_default` / `transparent` backgrounds so the user's native
+ * terminal background and transparency show through cleanly.
+ */
+
+App {
+    background: ansi_default;
+    color: #E2E8F0;
+}
 
 Screen {
-    background: #000000;
+    background: ansi_default;
     color: #E2E8F0;
     layout: vertical;
 }
@@ -10,7 +18,7 @@ Screen {
 #header-bar {
     height: 1;
     width: 100%;
-    background: #060B14;
+    background: transparent;
     color: #E2E8F0;
     padding: 0 1;
     layout: horizontal;
@@ -20,31 +28,35 @@ Screen {
     width: 2fr;
     color: #22D3EE;
     text-style: bold;
+    background: transparent;
 }
 
 #hdr-center-left {
     width: 2fr;
     content-align: center middle;
+    background: transparent;
 }
 
 #hdr-center-right {
     width: 1fr;
     content-align: center middle;
+    background: transparent;
 }
 
 #hdr-right {
     width: 1fr;
     content-align: right middle;
+    background: transparent;
 }
 
 /* Shared Panel Chrome */
 .panel {
-    background: #000000;
-    border: round #1E293B;
+    background: transparent;
+    border: round #334155;
     border-title-color: #22D3EE;
     border-title-style: bold;
     border-title-align: left;
-    border-subtitle-color: #64748B;
+    border-subtitle-color: #94A3B8;
     border-subtitle-align: right;
     padding: 0 1;
 }
@@ -59,6 +71,7 @@ Screen {
     min-height: 11;
     width: 100%;
     layout: vertical;
+    background: transparent;
     border-title-color: #22D3EE;
 }
 
@@ -66,35 +79,38 @@ Screen {
     height: 6;
     width: 100%;
     layout: horizontal;
+    background: transparent;
 }
 
 #oscilloscope-box {
     width: 2fr;
     height: 100%;
-    background: #000000;
+    background: transparent;
     padding-right: 1;
 }
 
 #avatar-box {
     width: 1fr;
     height: 100%;
-    background: #000000;
-    border-left: solid #1E293B;
+    background: transparent;
+    border-left: solid #334155;
     padding-left: 1;
 }
 
 #swarm-scroll {
     height: 5;
     width: 100%;
-    background: #000000;
-    border-top: solid #1E293B;
-    scrollbar-color: #1E293B;
-    scrollbar-background: #000000;
+    background: transparent;
+    border-top: solid #334155;
+    scrollbar-color: #475569;
+    scrollbar-background: ansi_default;
+    scrollbar-background-hover: ansi_default;
+    scrollbar-background-active: ansi_default;
 }
 
 #swarm-matrix {
     width: 100%;
-    background: #000000;
+    background: transparent;
 }
 
 /* 3. Middle Row: Pane 2 (55%) + Pane 3 (45%) */
@@ -103,12 +119,14 @@ Screen {
     min-height: 11;
     width: 100%;
     layout: horizontal;
+    background: transparent;
 }
 
 #pane-incidents {
     width: 55%;
     height: 100%;
     layout: vertical;
+    background: transparent;
     border-title-color: #F59E0B;
 }
 
@@ -116,54 +134,67 @@ Screen {
     height: 1;
     width: 100%;
     margin-bottom: 0;
+    background: transparent;
 }
 
 #incident-list {
     height: 1fr;
     width: 100%;
-    background: #000000;
+    background: transparent;
     border: none;
     padding: 0;
+    scrollbar-color: #475569;
+    scrollbar-background: ansi_default;
+    scrollbar-background-hover: ansi_default;
+    scrollbar-background-active: ansi_default;
 }
 
 #incident-list > ListItem {
-    background: #000000;
+    background: transparent;
     color: #E2E8F0;
     padding: 0;
     height: 1;
 }
 
+#incident-list > ListItem > Static {
+    background: transparent;
+}
+
 #incident-list > ListItem.--highlight {
-    background: #0F172A;
+    background: ansi_default;
     color: #FFFFFF;
-    text-style: bold;
+    text-style: bold reverse;
 }
 
 #incident-footer {
     height: 1;
     width: 100%;
     color: #22D3EE;
-    border-top: solid #1E293B;
+    background: transparent;
+    border-top: solid #334155;
 }
 
 #pane-arsenal {
     width: 45%;
     height: 100%;
     layout: vertical;
+    background: transparent;
     border-title-color: #22C55E;
 }
 
 #arsenal-scroll {
     height: 1fr;
     width: 100%;
-    background: #000000;
-    scrollbar-color: #1E293B;
-    scrollbar-background: #000000;
+    background: transparent;
+    scrollbar-color: #475569;
+    scrollbar-background: ansi_default;
+    scrollbar-background-hover: ansi_default;
+    scrollbar-background-active: ansi_default;
 }
 
 #arsenal-body {
     width: 100%;
-    background: #000000;
+    background: transparent;
 }
 
 /* 4. Pane 4: Live Event Stream & Autonomous Action Log */
@@ -171,17 +202,20 @@ Screen {
     height: 9;
     min-height: 6;
     width: 100%;
+    background: transparent;
     border-title-color: #E2E8F0;
 }
 
 #event-log {
     height: 1fr;
     width: 100%;
-    background: #000000;
+    background: transparent;
     border: none;
     padding: 0;
-    scrollbar-color: #1E293B;
-    scrollbar-background: #000000;
+    scrollbar-color: #475569;
+    scrollbar-background: ansi_default;
+    scrollbar-background-hover: ansi_default;
+    scrollbar-background-active: ansi_default;
 }
 
 /* 5. Bottom Command Bar & Autocomplete Popup */
@@ -193,7 +227,7 @@ Screen {
     margin-left: 2;
     width: 72;
     max-height: 10;
-    background: #050914;
+    background: ansi_default;
     border: round #22D3EE;
     border-title-color: #22C55E;
     padding: 0 1;
@@ -206,7 +240,7 @@ Screen {
 #command-bar {
     height: 1;
     width: 100%;
-    background: #060B14;
+    background: transparent;
     layout: horizontal;
 }
 
@@ -214,34 +248,35 @@ Screen {
     width: 10;
     color: #22C55E;
     text-style: bold;
+    background: transparent;
 }
 
 #cmd-input {
     width: 1fr;
     height: 1;
     border: none;
-    background: #060B14;
+    background: transparent;
     color: #E2E8F0;
     padding: 0;
 }
 
 #cmd-input:focus {
     border: none;
-    background: #0A1324;
+    background: transparent;
     color: #FFFFFF;
 }
 
 /* Detail Inspection Modal */
 DetailModal {
     align: center middle;
-    background: #000000 75%;
+    background: transparent;
 }
 
 #modal-box {
     width: 82%;
     max-width: 108;
     height: 78%;
-    background: #000000;
+    background: ansi_default;
     border: round #22D3EE;
     border-title-color: #22C55E;
     border-title-style: bold;
@@ -253,13 +288,15 @@ DetailModal {
 #modal-scroll {
     height: 1fr;
     width: 100%;
-    background: #000000;
-    scrollbar-color: #334155;
-    scrollbar-background: #000000;
+    background: transparent;
+    scrollbar-color: #475569;
+    scrollbar-background: ansi_default;
+    scrollbar-background-hover: ansi_default;
+    scrollbar-background-active: ansi_default;
 }
 
 #modal-content {
     width: 100%;
-    background: #000000;
+    background: transparent;
     color: #E2E8F0;
 }

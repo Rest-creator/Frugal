@@ -133,7 +133,7 @@ def render_latency_oscilloscope(
             if r == mid_row:
                 pad_l = max(0, (cols - len(msg)) // 2)
                 trimmed = fit_text(msg, cols, pad=False)
-                line.append(" " * pad_l, style="#000000")
+                line.append(" " * pad_l)
                 line.append(trimmed, style="#64748B")
             else:
                 line.append("".join("·" if c % 4 == 0 else " " for c in range(cols)), style="#1E293B")
@@ -184,7 +184,7 @@ def render_latency_oscilloscope(
                 if r == mid_row and c % 3 == 0:
                     line.append("·", style="#1E293B")
                 else:
-                    line.append(" ", style="#000000")
+                    line.append(" ")
         rendered.append(line)
     return rendered
 
@@ -301,7 +301,7 @@ class FrugalTextualApp(App[int]):
     ENABLE_COMMAND_PALETTE = False
 
     def __init__(self, ctx: TuiContext | None = None) -> None:
-        super().__init__()
+        super().__init__(ansi_color=True)
         self.ctx = ctx or TuiContext()
         self.engine = LiveTelemetryEngine(self.ctx)
         self._op_lock = threading.Lock()

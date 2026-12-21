@@ -382,7 +382,7 @@ class LiveTelemetryEngine:
                     st.elapsed_ms = elapsed_ms
                     st.findings_count = findings
                     st.target_endpoint = target
-                    st.error_summary = _summarize_error_line(str(err or ""))[:96]
+                    st.error_summary = _summarize_error_line(str(err))[:96] if (not ok and err) else ""
             if not ok and err:
                 self.record_error("SANDBOX", f"{sub_id} failed ({elapsed_ms}ms): {_summarize_error_line(str(err))}", str(err))
             if self.active_tool_id == sub_id:

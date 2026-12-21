@@ -129,6 +129,19 @@ class TestHardenedSandbox(unittest.TestCase):
         self.assertIn("--tmpfs", cmd)
         self.assertIn("/tmp:rw,noexec,nosuid,size=64m", cmd)
 
+    def test_build_docker_command_supports_non_root_user_mapping(self):
+        cmd = build_docker_command(
+            "python:3.12-slim",
+            ["python3", "-B", "/sandbox/script.py"],
+            mounts=[(ROOT / "config.py", "/sandbox/config.py", True)],
+            user="1000:1000",
+        )
+        self.assertIn("--user", cmd)
+        idx = cmd.index("--user")
+        self.assertEqual(cmd[idx + 1], "1000:1000")
+        self.assertIn("--cap-drop=ALL", cmd)
+        self.assertIn("--read-only", cmd)
+
     def test_run_docker_tool_blocks_network_without_authorized_target(self):
         res_missing = run_docker_tool("python:3.12-slim", ["python3", "--version"], network_mode="bridge")
         self.assertFalse(res_missing.ok)
