@@ -48,7 +48,7 @@ class SwarmToolState:
     kind: str  # "profile" | "probe" | "chain"
     version: str
     source: str  # "default" | "upgraded"
-    status: str = "PENDING"  # "PENDING" | "EXECUTING" | "COMPLETE" | "TIMEOUT" | "ERROR"
+    status: str = "PENDING"  # "PENDING" | "EXECUTING" | "COMPLETE" | "TIMEOUT" | "MISSING_IMAGE" | "ERROR"
     step_label: str = ""
     target_endpoint: str = ""
     findings_count: int = 0
@@ -413,6 +413,8 @@ class LiveTelemetryEngine:
             sub_id = str(payload.get("sub_item_id") or parent_id)
             ok = bool(payload.get("ok"))
             timed_out = bool(payload.get("timed_out"))
+            missing_img = bool(payload.get("missing_image"))
+            fix_hint = str(payload.get("fix_hint") or "").strip()
             elapsed_ms = int(payload.get("elapsed_ms", 0))
             findings = int(payload.get("findings", 0))
             err = payload.get("error")
@@ -422,7 +424,9 @@ class LiveTelemetryEngine:
             for tid in {parent_id, sub_id}:
                 if tid in self.tool_states:
                     st = self.tool_states[tid]
-                    if timed_out:
+                    if missing_img:
+                        st.status = "MISSING_IMAGE"
+                    elif timed_out:
                         st.status = "TIMEOUT"
                     elif ok:
                         st.status = "COMPLETE"
@@ -431,8 +435,14 @@ class LiveTelemetryEngine:
                     st.elapsed_ms = elapsed_ms
                     st.findings_count = findings
                     st.target_endpoint = target
-                    st.error_summary = _summarize_error_line(str(err))[:96] if (not ok and err) else ""
-            if timed_out:
+                    if missing_img:
+                        st.error_summary = f"run: {fix_hint}" if fix_hint else "missing Docker image"
+                    else:
+                        st.error_summary = _summarize_error_line(str(err))[:96] if (not ok and err) else ""
+            if missing_img:
+                hint_txt = fix_hint or "docker pull <image>"
+                self.emit("📦", "MISSING_IMAGE", f"{sub_id} — run: {hint_txt}", "amber")
+            elif timed_out:
                 summary = _summarize_error_line(str(err or f"{sub_id} timed out"))
                 self.emit("⏱", "TIMEOUT", f"{sub_id} timed out ({elapsed_ms}ms, {findings} partial finding(s)): {summary}", "amber")
             elif not ok and err:
@@ -819,3 +829,37 @@ class LiveTelemetryEngine:
             + list(self.verdict_ids[:20])
             + [i["incident_id"] for i in self.incidents if i.get("incident_id")]
         )
+
+    def format_incident_for_clipboard(self, incident: dict[str, Any]) -> str:
+        ev = incident.get("evidence") or {}
+        snippet = ev.get("snippet", "") if isinstance(ev, dict) else str(ev)
+        lines = [
+            f"Incident: {incident.get('incident_id')} [{str(incident.get('severity', '')).upper()}] ({incident.get('status', 'open')})",
+            f"Title   : {incident.get('title', '')}",
+            f"Target  : {incident.get('location') or incident.get('target', '')}",
+            f"Tool    : {incident.get('tool_id', '')} | Occurrences: {incident.get('occurrence_count', 1)}",
+            f"Seen    : first={incident.get('first_seen', '-')} last={incident.get('last_seen', '-')}",
+        ]
+        if snippet:
+            lines.append(f"Evidence: {snippet}")
+        if incident.get("remediation"):
+            lines.append(f"Fix     : {incident['remediation']}")
+        return "\n".join(lines)
+
+    def format_diagnostics_bundle(self, last_n_events: int = 25) -> str:
+        """Plain-text diagnostics snapshot (errors + last N event log lines) for clipboard."""
+        lines = [
+            f"=== FRUGAL V1.4 DIAGNOSTICS ({time.strftime('%Y-%m-%d %H:%M:%S')}) ===",
+            f"Target: {self.target_display} ({self.scope_status}) | CB: {self.circuit_state} | Sweeps: #{self.sweeps} | Incidents: {len(self.incidents)}",
+            "",
+        ]
+        if self.error_details:
+            lines.append(f"--- Active Errors ({len(self.error_details)}) ---")
+            for err in list(self.error_details.values())[-5:]:
+                lines.append(f"[{err['id']} {err['timestamp']} {err['tag']}] {err['summary']}")
+                lines.append(err["detail"])
+                lines.append("")
+        lines.append(f"--- Last {last_n_events} Event Stream Lines ---")
+        for ev in list(self.events)[-last_n_events:]:
+            lines.append(f"[{ev.timestamp}] {ev.icon} [{ev.tag}] {ev.message}")
+        return "\n".join(lines)

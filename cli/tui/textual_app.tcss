@@ -67,8 +67,8 @@ Screen {
 
 /* 2. Pane 1: Probe Telemetry & Live Swarm Heartbeat */
 #pane-telemetry {
-    height: 13;
-    min-height: 11;
+    height: 16;
+    min-height: 13;
     width: 100%;
     layout: vertical;
     background: transparent;
@@ -76,7 +76,7 @@ Screen {
 }
 
 #telemetry-top {
-    height: 6;
+    height: 8;
     width: 100%;
     layout: horizontal;
     background: transparent;
@@ -98,7 +98,7 @@ Screen {
 }
 
 #swarm-scroll {
-    height: 5;
+    height: 6;
     width: 100%;
     background: transparent;
     border-top: solid #334155;
@@ -299,4 +299,27 @@ DetailModal {
     width: 100%;
     background: transparent;
     color: #E2E8F0;
+}
+
+#modal-actions {
+    height: 3;
+    width: 100%;
+    background: transparent;
+    border-top: solid #334155;
+    align: right middle;
+    padding-top: 0;
+}
+
+#modal-actions Button {
+    margin-left: 1;
+    height: 3;
+    min-width: 18;
+    background: ansi_default;
+    border: round #22D3EE;
+    color: #22D3EE;
+}
+
+#modal-actions Button#modal-close-btn {
+    border: round #475569;
+    color: #94A3B8;
 }

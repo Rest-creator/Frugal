@@ -142,12 +142,13 @@ def _check_iem_hashes() -> dict[str, Any]:
 
 
 def _check_nuclei_availability() -> dict[str, Any]:
-    ok, detail = sandbox_runner.image_available("projectdiscovery/nuclei:latest")
+    image = "projectdiscovery/nuclei:latest"
+    ok, detail = sandbox_runner.image_available(image)
     return {
         "name": "nuclei_scanner",
         "required": False,
         "ok": ok,
-        "detail": f"image ready ({detail})" if ok else f"optional — {detail}",
+        "detail": f"image ready ({detail})" if ok else f"MISSING_IMAGE — run: docker pull {image}",
     }
 
 

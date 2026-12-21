@@ -183,18 +183,44 @@ def test_engine_live_gate_callbacks_update_igm_tree(tmp_path: Path) -> None:
 
 @pytest.mark.skipif(not HAS_TEXTUAL, reason="textual not installed in this interpreter")
 def test_oscilloscope_braille_threshold_and_persistence() -> None:
-    empty_lines = render_latency_oscilloscope([], cols=48, rows=4, threshold_ms=3000.0)
-    assert len(empty_lines) == 4
+    empty_lines = render_latency_oscilloscope([], cols=48, rows=7, threshold_ms=3000.0)
+    assert len(empty_lines) == 7
     empty_combined = "".join(ln.plain for ln in empty_lines)
-    # Uses Unicode Braille cells even for baseline/threshold, no ASCII dot/pipe fillers
+    # Uses Unicode Braille cells even for baseline/threshold, fixed-width gutter, no ASCII fillers
     assert any(0x2800 <= ord(ch) <= 0x28FF for ch in empty_combined)
-    assert "awaiting real probe" not in empty_combined
+    assert "    0ms ┤" in empty_lines[-1].plain
 
-    live_lines = render_latency_oscilloscope([420, 1280, 2650, 3450, 910], cols=36, rows=4, threshold_ms=3000.0)
-    assert len(live_lines) == 4
+    live_lines = render_latency_oscilloscope([420, 1280, 2650, 3450, 910, 1450], cols=42, rows=7, threshold_ms=3000.0)
+    assert len(live_lines) == 7
     combined = "".join(ln.plain for ln in live_lines)
-    assert "0ms" in live_lines[-1].plain
-    assert any(0x2800 <= ord(ch) <= 0x28FF for ch in combined)
+    assert "    0ms ┤" in live_lines[-1].plain
+    # Continuous Bresenham interpolation should populate multiple Braille cells across rows
+    braille_cells = [ch for ch in combined if 0x2800 <= ord(ch) <= 0x28FF]
+    assert len(braille_cells) >= 30
+
+
+def test_engine_missing_image_status_and_diagnostics_bundle(tmp_path: Path) -> None:
+    ctx = _make_configured_ctx(tmp_path)
+    engine = LiveTelemetryEngine(ctx)
+    engine.push_telemetry({
+        "kind": "tool_done",
+        "item_id": "web-auth-surface-low-and-slow",
+        "sub_item_id": "web-auth-surface-low-and-slow",
+        "target": "http://10.211.55.10:8080",
+        "ok": False,
+        "missing_image": True,
+        "fix_hint": "docker pull projectdiscovery/nuclei:latest",
+        "elapsed_ms": 120,
+        "findings": 0,
+        "error": "nuclei MISSING_IMAGE — run: docker pull projectdiscovery/nuclei:latest",
+    })
+    engine.step_tick()
+    st = engine.tool_states["web-auth-surface-low-and-slow"]
+    assert st.status == "MISSING_IMAGE"
+    assert "docker pull projectdiscovery/nuclei:latest" in st.error_summary
+    diag = engine.format_diagnostics_bundle(last_n_events=25)
+    assert "FRUGAL V1.4 DIAGNOSTICS" in diag
+    assert "MISSING_IMAGE" in diag
 
 
 def test_engine_health_decoupled_from_latency_cb_trip_and_graph_persists(tmp_path: Path) -> None:
@@ -415,12 +441,32 @@ def test_textual_app_live_probe_updates_all_panes_and_surfaces_sandbox_errors(tm
             assert "[HIGH: 1]" in badges
             assert "[OPEN: 1]" in badges
 
-            # Enter on incident opens DetailModal
+            # Enter on incident opens DetailModal; pressing `c` inside copies full details
+            copied_payloads: list[str] = []
+            orig_copy = app.copy_to_clipboard
+
+            def _capture_copy(text: str) -> None:
+                copied_payloads.append(text)
+                orig_copy(text)
+
+            app.copy_to_clipboard = _capture_copy  # type: ignore[method-assign]
+
             lv = app.query_one("#incident-list", ListView)
             lv.focus()
+            await pilot.press("c")
+            await pilot.pause(0.05)
+            assert any("Missing HSTS header" in p for p in copied_payloads)
+
+            await pilot.press("y")
+            await pilot.pause(0.05)
+            assert any("FRUGAL V1.4 DIAGNOSTICS" in p for p in copied_payloads)
+
             await pilot.press("enter")
             await pilot.pause(0.05)
             assert isinstance(app.screen, DetailModal)
+            await pilot.press("c")
+            await pilot.pause(0.05)
+            assert any("=== Incident" in p for p in copied_payloads)
             await pilot.press("escape")
             await pilot.pause(0.05)
 

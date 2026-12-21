@@ -223,6 +223,17 @@ def _default_profile_executor(
             events.append({"type": "timeout", "tool_id": tid, "detail": err_msg, "partial_findings": len(parsed_findings)})
             events.append({"type": "friction", "friction_type": "inconclusive_signal", "evidence_summary": f"{tid} on {target}: {err_msg}", "suggested_upgrade_kind": "tool_profile"})
             continue
+        if proc.returncode == 3:
+            err_msg = (proc.stderr or proc.stdout).strip()[:300]
+            # Extract clean `docker pull <image>` hint if present
+            hint = "docker pull projectdiscovery/nuclei:latest" if tid == "nuclei" else err_msg
+            if "docker pull " in err_msg:
+                idx = err_msg.index("docker pull ")
+                hint = err_msg[idx:].split(")")[0].split("`")[0].strip()
+            msg = f"{tid} MISSING_IMAGE — run: {hint}"
+            errors.append(msg)
+            events.append({"type": "missing_image", "tool_id": tid, "fix_hint": hint, "detail": msg})
+            continue
         if proc.returncode != 0:
             err_msg = (proc.stderr or proc.stdout).strip()[:300]
             errors.append(f"{tid} exited {proc.returncode}: {err_msg}")
@@ -231,7 +242,16 @@ def _default_profile_executor(
             continue
 
     timed_out = any(e.get("type") == "timeout" for e in events)
-    return {"ok": not errors, "timed_out": timed_out, "error": "; ".join(errors) if errors else None, "events": events, "tool_ids": tool_ids}
+    missing_ev = next((e for e in events if e.get("type") == "missing_image"), None)
+    return {
+        "ok": not errors,
+        "timed_out": timed_out,
+        "missing_image": missing_ev is not None,
+        "fix_hint": missing_ev.get("fix_hint") if missing_ev else None,
+        "error": "; ".join(errors) if errors else None,
+        "events": events,
+        "tool_ids": tool_ids,
+    }
 
 
 def execute_arsenal_item(
@@ -301,6 +321,8 @@ def execute_arsenal_item(
         evs = list(res.get("events") or [])
         n_find = sum(1 for e in evs if e.get("type") == "finding")
         is_timeout = bool(res.get("timed_out")) or any(e.get("type") == "timeout" for e in evs)
+        is_missing_img = bool(res.get("missing_image")) or any(e.get("type") == "missing_image" for e in evs)
+        fix_hint = res.get("fix_hint") or next((e.get("fix_hint") for e in evs if e.get("type") == "missing_image"), None)
         step_health = [e for e in evs if e.get("type") == "health"]
         if on_telemetry:
             if step_health:
@@ -313,7 +335,7 @@ def execute_arsenal_item(
                         "status_code": int(hev.get("status_code", 0)),
                         "latency_ms": int(hev.get("latency_ms", 0)),
                     })
-            elif not is_timeout and res.get("ok"):
+            elif not is_timeout and not is_missing_img and res.get("ok"):
                 # Only record measured runtime latency for healthy non-timeout runs so timeouts never skew latency avg
                 on_telemetry({
                     "kind": "health",
@@ -330,11 +352,17 @@ def execute_arsenal_item(
                 "target": sub_target,
                 "ok": bool(res.get("ok")),
                 "timed_out": is_timeout,
+                "missing_image": is_missing_img,
+                "fix_hint": fix_hint,
                 "elapsed_ms": elapsed_ms,
                 "findings": n_find,
                 "error": str(res["error"]) if (not res.get("ok") and res.get("error")) else None,
             })
-        if is_timeout:
+        if is_missing_img:
+            step_errors.append(str(res.get("error") or f"{sub_item['id']} MISSING_IMAGE"))
+            if on_event:
+                on_event(f"📦 {sub_item['id']} MISSING_IMAGE — run: {fix_hint or 'docker pull <image>'}")
+        elif is_timeout:
             step_errors.append(str(res.get("error") or f"{sub_item['id']} timed out"))
             if on_event:
                 on_event(f"⏱ {sub_item['id']} timeout ({elapsed_s:.1f}s) · {n_find} partial finding(s): {str(res.get('error') or '')[:120]}")

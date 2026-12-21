@@ -18,6 +18,8 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -30,7 +32,7 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Input, ListItem, ListView, RichLog, Static
+from textual.widgets import Button, Input, ListItem, ListView, RichLog, Static
 
 from orchestrator import probe_loop, run_cycle as orchestrator_cycle
 
@@ -119,39 +121,73 @@ def apply_textual_tab_completion(cmd_buf: str, *, extra_ids: Sequence[str] = ())
     return cmd_buf.rsplit(" ", 1)[0] + " " + tok + " "
 
 
+def copy_text_to_clipboard(app: App[Any], text: str) -> tuple[bool, str]:
+    """Copy text using Textual OSC 52 plus native Wayland/X11 clipboard fallbacks."""
+    if not text:
+        return False, "nothing to copy"
+    methods: list[str] = []
+    try:
+        app.copy_to_clipboard(text)
+        methods.append("OSC 52")
+    except Exception:
+        pass
+
+    for bin_name, cmd in (
+        ("wl-copy", ["wl-copy"]),
+        ("xclip", ["xclip", "-selection", "clipboard"]),
+        ("xsel", ["xsel", "--clipboard", "--input"]),
+    ):
+        if shutil.which(bin_name):
+            try:
+                proc = subprocess.run(cmd, input=text, text=True, capture_output=True, timeout=2)
+                if proc.returncode == 0:
+                    methods.append(bin_name)
+                    break
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+
+    if methods:
+        return True, "+".join(methods)
+    return False, "no clipboard backend available"
+
+
 def render_latency_oscilloscope(
     latencies: Sequence[int | float],
     *,
     cols: int,
-    rows: int = 4,
+    rows: int = 7,
     threshold_ms: float = 3000.0,
+    area_fill: bool = True,
 ) -> list[Text]:
-    """Render a btop-style high-resolution 2x4 Braille line graph with dashed threshold.
+    """Render a btop-style high-resolution 2x4 Braille line graph across 6–8+ rows.
 
-    - Uses Unicode Braille cells (`U+2800`..`U+28FF`) exclusively — no ASCII `.` or `|` fillers.
-    - Draws a subtle dashed Braille threshold line at `threshold_ms`.
-    - Dynamically colors the active curve per column against `threshold_ms`:
-      cyan/emerald below 70%, amber between 70%–100%, red above threshold.
+    - Uses continuous Bresenham line interpolation on the 2x4 Braille sub-pixel grid
+      (`U+2800`..`U+28FF`) with zero disconnected dots or ASCII `.`/`|` fillers.
+    - Optional faint stippled area fill beneath the curve for visual depth.
+    - Fixed-width right-aligned Y-axis gutter (`7 chars` + `│`/`┤`) that never collides.
+    - Draws the muted gray dashed threshold line on its own pass so it never overwrites
+      or fragments the active latency curve.
     """
-    cols = max(12, cols)
-    rows = max(3, rows)
+    cols = max(14, cols)
+    rows = max(6, rows)
     clean = [max(0.0, float(v)) for v in latencies]
 
     peak = max(clean) if clean else 0.0
     y_max = max(threshold_ms * 1.15, peak * 1.15, 500.0)
 
     curve_canvas = BrailleCanvas(cols, rows)
+    fill_canvas = BrailleCanvas(cols, rows)
     thresh_canvas = BrailleCanvas(cols, rows)
 
     def _to_y(val: float) -> int:
         ratio = max(0.0, min(1.0, val / y_max)) if y_max > 0 else 0.0
         return int(round((1.0 - ratio) * (curve_canvas.px_h - 1)))
 
-    # Dashed Braille threshold line at the circuit breaker latency limit
+    # Pass 1: distinct dashed Braille threshold line (never OR'd onto active curve cells)
     thresh_y = _to_y(threshold_ms)
     thresh_canvas.draw_dashed_hline(thresh_y, step=3)
 
-    # Track peak latency per terminal column so curve colors reflect true proximity to threshold
+    # Pass 2: continuous Bresenham curve + optional faint area fill below curve
     col_peak = [0.0] * cols
     if clean:
         window = clean[-curve_canvas.px_w :]
@@ -161,52 +197,85 @@ def render_latency_oscilloscope(
             x = int(round((idx / max(1, n - 1)) * (curve_canvas.px_w - 1))) if n > 1 else curve_canvas.px_w - 1
             y = _to_y(val)
             pts.append((x, y, val))
+
+        # Track top curve y per sub-pixel column for clean stippled area fill
+        subcol_top: dict[int, tuple[int, float]] = {}
+
+        def _record_subcol(sx: int, sy: int, sval: float) -> None:
+            prev = subcol_top.get(sx)
+            if prev is None or sy < prev[0]:
+                subcol_top[sx] = (sy, sval)
+            c_idx = min(cols - 1, sx // 2)
+            if sval > col_peak[c_idx]:
+                col_peak[c_idx] = sval
+
         for i, (x, y, val) in enumerate(pts):
             curve_canvas.set_pixel(x, y)
-            col_idx = min(cols - 1, x // 2)
-            if val > col_peak[col_idx]:
-                col_peak[col_idx] = val
+            _record_subcol(x, y, val)
             if i > 0:
                 px, py, pval = pts[i - 1]
                 curve_canvas.draw_line(px, py, x, y)
                 if x != px:
-                    lo, hi = min(px, x), max(px, x)
-                    seg_peak = max(val, pval)
-                    for cx in range(lo // 2, min(cols, hi // 2 + 1)):
-                        if seg_peak > col_peak[cx]:
-                            col_peak[cx] = seg_peak
+                    lo, hi = (px, x) if px < x else (x, px)
+                    for sx in range(lo, hi + 1):
+                        t = (sx - px) / (x - px)
+                        sy = int(round(py + t * (y - py)))
+                        sval = pval + t * (val - pval)
+                        _record_subcol(sx, sy, sval)
+
+        if area_fill:
+            for sx, (top_y, _sval) in subcol_top.items():
+                # Light stipple below the curve so the bright Bresenham line stands out crisply
+                for fy in range(top_y + 2, fill_canvas.px_h):
+                    if (sx + fy) % 2 == 0:
+                        fill_canvas.set_pixel(sx, fy)
     else:
-        # Clean Braille baseline on bottom sub-pixel row when truly zero samples exist yet
+        # Clean bottom Braille baseline when truly zero samples exist yet
         curve_canvas.draw_dashed_hline(curve_canvas.px_h - 1, step=4)
 
+    # Fixed-width right-aligned 7-char Y-axis gutter (`max`, `mid`, `0ms`)
     y_labels = [""] * rows
-    y_labels[0] = f"{int(y_max):>4}ms"
-    y_labels[rows // 2] = f"{int(threshold_ms):>4}ms" if abs(thresh_y // 4 - rows // 2) <= 1 else f"{int(y_max / 2):>4}ms"
-    y_labels[-1] = "   0ms"
+    y_labels[0] = f"{int(y_max):>5}ms"
+    y_labels[rows // 2] = f"{int(y_max / 2):>5}ms"
+    y_labels[-1] = "    0ms"
 
     rendered: list[Text] = []
     for r in range(rows):
         line = Text()
-        lbl_style = "#92400E" if (r == thresh_y // 4 and y_labels[r]) else "#64748B"
-        line.append(f"{y_labels[r]:>6} ", style=lbl_style)
-        line.append("┤" if y_labels[r] else "│", style="#334155")
+        has_lbl = bool(y_labels[r])
+        line.append(f"{y_labels[r]:>7} ", style="#64748B")
+        line.append("┤" if has_lbl else "│", style="#334155")
         for c in range(cols):
             cmask = curve_canvas._grid[r][c]
+            fmask = fill_canvas._grid[r][c]
             tmask = thresh_canvas._grid[r][c]
+            cval = col_peak[c]
+
             if cmask and clean:
-                ch = chr(BRAILLE_BASE | cmask | tmask)
-                cval = col_peak[c]
+                # Active continuous curve always takes priority (threshold never fragments it)
+                ch = chr(BRAILLE_BASE | cmask)
                 if cval > threshold_ms:
                     style = "bold #EF4444"
                 elif cval >= threshold_ms * 0.70:
                     style = "bold #F59E0B"
                 elif cval >= threshold_ms * 0.40:
-                    style = "#22D3EE"
+                    style = "bold #22D3EE"
                 else:
-                    style = "#34D399"
+                    style = "bold #34D399"
                 line.append(ch, style=style)
             elif tmask:
-                line.append(chr(BRAILLE_BASE | tmask), style="#78350F")
+                # Distinct muted gray dashed threshold line on its own pass
+                line.append(chr(BRAILLE_BASE | tmask), style="#475569")
+            elif fmask and clean:
+                # Faint shaded area below the active curve
+                ch = chr(BRAILLE_BASE | fmask)
+                if cval > threshold_ms:
+                    style = "#7F1D1D"
+                elif cval >= threshold_ms * 0.70:
+                    style = "#78350F"
+                else:
+                    style = "#164E63"
+                line.append(ch, style=style)
             elif cmask:
                 line.append(chr(BRAILLE_BASE | cmask), style="#334155")
             else:
@@ -300,12 +369,13 @@ class IncidentItem(ListItem):
 
 
 class DetailModal(ModalScreen[None]):
-    """Scrollable inspection modal for incidents, verdicts, arsenal items, errors, and help."""
+    """Scrollable inspection modal with one-key/button full-details clipboard copy."""
 
     BINDINGS = [
         Binding("escape", "close", "Close"),
         Binding("enter", "close", "Close"),
         Binding("q", "close", "Close"),
+        Binding("c", "copy_details", "Copy Full Details"),
     ]
 
     def __init__(self, title: str, lines: Sequence[str]) -> None:
@@ -316,10 +386,27 @@ class DetailModal(ModalScreen[None]):
     def compose(self) -> ComposeResult:
         box = Vertical(id="modal-box")
         box.border_title = f"[ {self._modal_title} ]"
-        box.border_subtitle = "↑↓/PgUp/PgDn: scroll · Esc/Enter/q: close"
+        box.border_subtitle = "↑↓:scroll · [c] Copy Full Details · Shift+drag:select · Esc:close"
         with box:
             with VerticalScroll(id="modal-scroll"):
                 yield Static("\n".join(self._lines), id="modal-content", markup=False)
+            with Horizontal(id="modal-actions"):
+                yield Button("[c] Copy Full Details", id="modal-copy-btn")
+                yield Button("[Esc] Close", id="modal-close-btn")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "modal-copy-btn":
+            self.action_copy_details()
+        elif event.button.id == "modal-close-btn":
+            self.action_close()
+
+    def action_copy_details(self) -> None:
+        payload = f"=== {self._modal_title} ===\n" + "\n".join(self._lines)
+        ok, via = copy_text_to_clipboard(self.app, payload)
+        if ok:
+            self.app.notify(f"Copied full details to clipboard ({via})", severity="information", timeout=2.5)
+        else:
+            self.app.notify(f"Clipboard unavailable ({via}) — use Shift+drag to select", severity="warning", timeout=3.0)
 
     def action_close(self) -> None:
         self.dismiss(None)
@@ -386,7 +473,7 @@ class FrugalTextualApp(App[int]):
 
         pane4 = Vertical(id="pane-events", classes="panel")
         pane4.border_title = "[ 📡 LIVE EVENT STREAM & AUTONOMOUS ACTION LOG ]"
-        pane4.border_subtitle = "e:errors · scroll:↑↓"
+        pane4.border_subtitle = "c:copy · C/y:diag · e:errors · Shift+drag:select"
         with pane4:
             yield RichLog(id="event-log", highlight=False, markup=False, auto_scroll=True, wrap=True)
 
@@ -397,7 +484,7 @@ class FrugalTextualApp(App[int]):
         with Horizontal(id="command-bar"):
             yield Static("frugal > ", id="cmd-prefix")
             yield CommandInput(
-                placeholder="(press '/' for slash commands • 'o' once • 'p' auto • 'u' eval upgrade • 'e' errors • 'q' quit)",
+                placeholder="('/' cmds • 'o' once • 'p' auto • 'u' upgrade • 'c' copy • 'C'/'y' diag • 'e' errors • Shift+drag select • 'q' quit)",
                 id="cmd-input",
                 select_on_focus=False,
             )
@@ -420,10 +507,16 @@ class FrugalTextualApp(App[int]):
 
     def _on_backend_event(self, message: str) -> None:
         low = message.lower()
-        if (message.startswith("✖ ") and " error (" in message) or (message.startswith("⏱ ") and " timeout (" in message):
+        if (
+            (message.startswith("✖ ") and " error (" in message)
+            or (message.startswith("⏱ ") and " timeout (" in message)
+            or (message.startswith("📦 ") and "MISSING_IMAGE" in message)
+        ):
             # Already captured by `tool_done` telemetry event
             return
-        if "timeout" in low or "timed out" in low:
+        if "missing_image" in low:
+            self.engine.push_log("📦", "MISSING_IMAGE", message, "amber")
+        elif "timeout" in low or "timed out" in low:
             self.engine.push_log("⏱", "TIMEOUT", message, "amber")
         elif any(k in low for k in ("error", "fail", "block", "traceback", "exception")):
             self.engine.push_log("✖", "BACKEND", message, "red", full_error=message)
@@ -662,9 +755,16 @@ class FrugalTextualApp(App[int]):
     def _render_telemetry_pane(self) -> None:
         e = self.engine
         osc_widget = self.query_one("#oscilloscope-box", Static)
-        avail_w = max(28, (osc_widget.size.width or 72) - 9)
+        avail_w = max(24, (osc_widget.size.width or 74) - 10)
+        avail_h = max(6, (osc_widget.size.height or 8) - 1)
         lats = e.graph_latencies()
-        wave_lines = render_latency_oscilloscope(lats, cols=avail_w, rows=4, threshold_ms=float(probe_loop.DEFAULT_MAX_LATENCY_MS))
+        wave_lines = render_latency_oscilloscope(
+            lats,
+            cols=avail_w,
+            rows=avail_h,
+            threshold_ms=float(probe_loop.DEFAULT_MAX_LATENCY_MS),
+            area_fill=True,
+        )
 
         avg_ms = e.avg_latency_ms()
         running_n, total_n = e.running_tool_count()
@@ -765,6 +865,12 @@ class FrugalTextualApp(App[int]):
                     mat.append("━━━━━━━━────────", style="#F59E0B")
                     mat.append(" TIMEOUT   ", style="bold #F59E0B")
                     mat.append(f"· {tool.error_summary or 'bounded timeout reached'}", style="#F59E0B")
+                elif tool.status == "MISSING_IMAGE":
+                    mat.append(" 📦 ", style="bold #F59E0B")
+                    mat.append(f"{fit_text(tool.tool_id, 28)} ", style="bold #F59E0B")
+                    mat.append("┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄", style="#F59E0B")
+                    mat.append(" MISSING_IMAGE ", style="bold #F59E0B")
+                    mat.append(f"· {tool.error_summary or 'docker pull <image>'}", style="#FDE68A")
                 elif tool.status == "ERROR":
                     mat.append(" ✖ ", style="bold #EF4444")
                     mat.append(f"{fit_text(tool.tool_id, 28)} ", style="bold #EF4444")
@@ -881,6 +987,8 @@ class FrugalTextualApp(App[int]):
                     st_hex = "#22C55E"
                 elif run_st == "TIMEOUT":
                     st_hex = "#F59E0B"
+                elif run_st == "MISSING_IMAGE":
+                    st_hex = "#F97316"
                 elif run_st == "ERROR":
                     st_hex = "#EF4444"
                 else:
@@ -1032,12 +1140,54 @@ class FrugalTextualApp(App[int]):
             else:
                 self.engine.emit("ℹ", "IGM", "No pending UPGRADE_REQUEST-* files in candidates/.", "dim")
                 self._flush_event_log()
+        elif event.character == "c":
+            event.prevent_default()
+            self._copy_selected_item()
+        elif event.character in ("C", "y"):
+            event.prevent_default()
+            self._copy_diagnostics_bundle()
         elif event.character == "e":
             event.prevent_default()
             self._open_errors_modal()
         elif event.character == "q":
             event.prevent_default()
             self.exit(0)
+
+    def _copy_selected_item(self) -> None:
+        """Copy selected incident, latest error, or latest event log line to clipboard."""
+        if self._selected_incident and self._selected_incident.get("incident_id"):
+            payload = self.engine.format_incident_for_clipboard(self._selected_incident)
+            label = f"incident {self._selected_incident['incident_id']}"
+        elif self.engine.error_details:
+            latest = list(self.engine.error_details.values())[-1]
+            payload = f"[{latest['id']} {latest['timestamp']} {latest['tag']}]\n{latest['detail']}"
+            label = latest["id"]
+        elif self.engine.events:
+            ev = self.engine.events[-1]
+            payload = f"[{ev.timestamp}] {ev.icon} [{ev.tag}] {ev.message}"
+            label = "latest log line"
+        else:
+            self.notify("Nothing to copy yet.", severity="warning", timeout=2.0)
+            return
+
+        ok, via = copy_text_to_clipboard(self, payload)
+        if ok:
+            self.notify(f"Copied {label} to clipboard ({via})", severity="information", timeout=2.5)
+        else:
+            self.notify(f"Clipboard unavailable ({via}) — use Shift+drag", severity="warning", timeout=3.0)
+
+    def _copy_diagnostics_bundle(self) -> None:
+        """Copy active error tracebacks + last 25 event log lines for chat/diagnostics."""
+        payload = self.engine.format_diagnostics_bundle(last_n_events=25)
+        ok, via = copy_text_to_clipboard(self, payload)
+        if ok:
+            self.notify(
+                f"Copied diagnostics ({min(25, len(self.engine.events))} logs, {len(self.engine.error_details)} error(s)) via {via}",
+                severity="information",
+                timeout=2.5,
+            )
+        else:
+            self.notify(f"Clipboard unavailable ({via}) — use Shift+drag", severity="warning", timeout=3.0)
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         if event.input.id != "cmd-input":
