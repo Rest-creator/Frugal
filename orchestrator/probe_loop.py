@@ -143,6 +143,7 @@ def run_probe_pass(
     executor: Callable | None = None,
     on_event: Callable[[str], None] | None = None,
     on_step: Callable[[str, str], None] | None = None,
+    on_telemetry: Callable[[dict], None] | None = None,
     max_latency_ms: int = DEFAULT_MAX_LATENCY_MS,
     max_5xx_streak: int = DEFAULT_MAX_5XX_STREAK,
 ) -> dict:
@@ -185,6 +186,7 @@ def run_probe_pass(
     if executor is None:
         exec_kwargs["on_event"] = on_event
         exec_kwargs["on_step"] = on_step
+        exec_kwargs["on_telemetry"] = on_telemetry
     result = exec_fn(selected["id"], chosen_target, **exec_kwargs)
 
     state.update({

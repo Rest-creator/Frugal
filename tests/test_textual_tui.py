@@ -1,4 +1,4 @@
-"""Unit and Textual Pilot tests for FRUGAL V1.4 real-time Textual TUI."""
+"""Unit and Textual Pilot tests for FRUGAL V1.4 live-only Textual TUI."""
 from __future__ import annotations
 
 import asyncio
@@ -13,8 +13,9 @@ if str(ROOT) not in sys.path:
 import pytest
 
 import scope
+from arsenal import registry as arsenal_registry
 from cli.tui.commands import TuiContext
-from cli.tui.textual_state import TelemetryEngine
+from cli.tui.textual_state import LiveTelemetryEngine
 from reporter import incident_ledger
 
 try:
@@ -26,7 +27,7 @@ try:
         FrugalTextualApp,
         apply_textual_tab_completion,
         match_textual_autocomplete,
-        render_dual_oscilloscope,
+        render_latency_oscilloscope,
     )
 
     HAS_TEXTUAL = True
@@ -34,29 +35,7 @@ except ImportError:
     HAS_TEXTUAL = False
 
 
-def _make_ctx(tmp_path: Path) -> TuiContext:
-    scope_path = tmp_path / "scope.json"
-    pol = scope.default_policy()
-    pol["allowlisted_urls"] = ["https://hbca.tech"]
-    pol["max_rps"] = 5.0
-    scope.save_scope(pol, scope_path=scope_path)
-
-    ledger_path = tmp_path / "incidents.jsonl"
-    incident_ledger.record_incidents(
-        "https://hbca.tech",
-        [
-            {
-                "tool_id": "web-baseline-headers",
-                "vuln_class": "missing-hsts",
-                "title": "Missing Strict-Transport-Security header",
-                "severity": "high",
-                "location": "https://hbca.tech/",
-                "evidence": "HSTS absent",
-            }
-        ],
-        ledger_path=ledger_path,
-    )
-
+def _make_empty_ctx(tmp_path: Path) -> TuiContext:
     candidates_dir = tmp_path / "candidates"
     candidates_dir.mkdir(parents=True, exist_ok=True)
     verdicts_dir = tmp_path / "verdicts"
@@ -65,166 +44,175 @@ def _make_ctx(tmp_path: Path) -> TuiContext:
     approvals_dir.mkdir(parents=True, exist_ok=True)
     backups_dir = tmp_path / "backups"
     backups_dir.mkdir(parents=True, exist_ok=True)
-
     return TuiContext(
-        scope_path=scope_path,
-        ledger_path=ledger_path,
+        scope_path=tmp_path / "scope.json",
+        ledger_path=tmp_path / "incidents.jsonl",
         probe_state_path=tmp_path / "probe_state.json",
+        orchestrator_state_path=tmp_path / "orch_state.json",
         candidates_dir=candidates_dir,
         verdicts_dir=verdicts_dir,
         approvals_dir=approvals_dir,
         backups_dir=backups_dir,
         deploy_ledger_path=tmp_path / "version_ledger.jsonl",
+        arsenal_live_dir=tmp_path / "arsenal_live",
     )
 
 
-# --- Pure-Python TelemetryEngine unit tests (work even without Textual installed) ---
+def _make_configured_ctx(tmp_path: Path, target_url: str = "http://10.211.55.10:8080") -> TuiContext:
+    ctx = _make_empty_ctx(tmp_path)
+    pol = scope.default_policy()
+    pol["allowlisted_urls"] = [target_url]
+    pol["max_rps"] = 5.0
+    scope.save_scope(pol, scope_path=ctx.scope_path)
+    return ctx
 
 
-def test_engine_live_loads_scope_and_ledger(tmp_path: Path) -> None:
-    ctx = _make_ctx(tmp_path)
-    engine = TelemetryEngine(ctx, demo=False)
-
-    assert engine.target_display == "https://hbca.tech"
-    assert engine.rps_cap == 5.0
-    assert len(engine.incidents) == 1
-    assert engine.incidents[0]["severity"] == "high"
-    counts = engine.severity_counts()
-    assert counts["high"] == 1
-    assert counts["open"] == 1
-    assert counts["mitigated"] == 0
-    assert len(engine.drain_events()) >= 2
-    assert engine.drain_events() == []
+# --- Static guard: zero mock/demo data in live TUI entry points ---
 
 
-def test_engine_demo_simulation_advances_swarm_and_igm(tmp_path: Path) -> None:
-    ctx = _make_ctx(tmp_path)
-    engine = TelemetryEngine(ctx, demo=True)
-
-    assert engine.running is True
-    assert len(engine.swarm_tools) == 5
-    assert len(engine.latencies) == 60
-    assert len(engine.igm.gates) == 4
-    assert engine.severity_counts()["critical"] >= 1
-    assert engine.severity_counts()["mitigated"] >= 1
-
-    initial_probes = engine.probes_total
-    seen_banners: set[str] = {engine.igm.banner}
-    for _ in range(80):
-        engine.step_tick()
-        seen_banners.add(engine.igm.banner)
-
-    assert engine.probes_total > initial_probes
-    assert len(seen_banners) >= 4
-    assert any("ALL 4 GATES PASSED" in b for b in seen_banners)
-    assert len(engine.drain_events()) > 0
+def test_zero_mock_or_demo_references_in_tui_entrypoints() -> None:
+    forbidden = ("DEMO_INCIDENTS", "toggle_demo", "_seed_demo_state", "--demo", "hbca.tech")
+    targets = (
+        ROOT / "cli" / "tui" / "textual_state.py",
+        ROOT / "cli" / "tui" / "textual_app.py",
+        ROOT / "cli" / "tui" / "__init__.py",
+        ROOT / "cli" / "main.py",
+    )
+    for path in targets:
+        text = path.read_text()
+        for token in forbidden:
+            assert token not in text, f"Forbidden mock/hardcoded token '{token}' found in {path}"
 
 
-def test_engine_toggle_demo_roundtrip(tmp_path: Path) -> None:
-    ctx = _make_ctx(tmp_path)
-    engine = TelemetryEngine(ctx, demo=False)
-    assert engine.demo is False
-    assert engine.toggle_demo() is True
-    assert engine.running is True
-    assert len(engine.incidents) >= 5
-    assert engine.toggle_demo(False) is False
-    assert engine.running is False
-    assert len(engine.incidents) == 1
+# --- Pure-Python LiveTelemetryEngine unit tests (work without Textual) ---
+
+
+def test_engine_empty_fail_closed_state_is_honest(tmp_path: Path) -> None:
+    ctx = _make_empty_ctx(tmp_path)
+    engine = LiveTelemetryEngine(ctx)
+
+    assert engine.scope_status == "UNCONFIGURED"
+    assert engine.target_display == "UNCONFIGURED"
+    assert engine.incidents == []
+    assert engine.rolling_latencies() == []
+    assert engine.avg_latency_ms() is None
+    assert engine.measured_rps() == 0.0
+    assert engine.probes_total == 0
+    assert engine.sweeps == 0
+    assert engine.igm.request_id == ""
+    assert "No pending upgrade" in engine.igm.banner
+    assert engine.last_deploy is None
+    assert len(engine.tool_states) == len(arsenal_registry.list_arsenal(live_dir=ctx.arsenal_live_dir))
+    assert all(st.status == "PENDING" for st in engine.tool_states.values())
+
+
+def test_engine_thread_safe_telemetry_and_error_capture(tmp_path: Path) -> None:
+    ctx = _make_configured_ctx(tmp_path)
+    engine = LiveTelemetryEngine(ctx)
+    assert engine.scope_status == "OK"
+    assert engine.target_display == "http://10.211.55.10:8080"
+
+    # Simulate real tool start -> health -> sandbox error via thread-safe queue
+    engine.push_telemetry({
+        "kind": "tool_start",
+        "item_id": "http_endpoint_enum",
+        "sub_item_id": "http_endpoint_enum",
+        "target": "http://10.211.55.10:8080",
+        "step": "probe",
+        "angle": "baseline-fast",
+    })
+    engine.step_tick()
+    assert engine.tool_states["http_endpoint_enum"].status == "EXECUTING"
+    tag, phrase = engine.lifecycle_phrase()
+    assert "EXECUTING" in tag and "http_endpoint_enum" in phrase
+
+    engine.push_telemetry({
+        "kind": "health",
+        "item_id": "http_endpoint_enum",
+        "latency_ms": 215,
+        "status_code": 200,
+        "url": "http://10.211.55.10:8080/",
+    })
+    engine.push_telemetry({
+        "kind": "tool_done",
+        "item_id": "http_endpoint_enum",
+        "sub_item_id": "http_endpoint_enum",
+        "target": "http://10.211.55.10:8080",
+        "ok": False,
+        "elapsed_ms": 215,
+        "findings": 0,
+        "error": "Traceback (most recent call last):\n  File '/sandbox/script.py', line 95\nConnectionRefusedError: refused",
+    })
+    engine.step_tick()
+
+    assert engine.tool_states["http_endpoint_enum"].status == "ERROR"
+    assert engine.rolling_latencies() == [215]
+    assert engine.avg_latency_ms() == 215
+    assert engine.probes_total == 1
+    assert engine.probes_pass == 1
+    assert len(engine.error_details) == 1
+    assert "/sandbox/script.py" in engine.error_details[1]["detail"]
+
+
+def test_engine_live_gate_callbacks_update_igm_tree(tmp_path: Path) -> None:
+    ctx = _make_configured_ctx(tmp_path)
+    engine = LiveTelemetryEngine(ctx)
+
+    engine.push_gate(1, "POLICY", "running", "Validating UPG-SAFETY-001...")
+    engine.step_tick()
+    assert engine.igm.gates[0].status == "RUNNING"
+    assert engine.igm.running is True
+
+    engine.push_gate(1, "POLICY", "passed", "Static schema & AST checks passed.")
+    engine.push_gate(2, "SCOPE", "failed", "Hardcoded out-of-scope URL")
+    engine.step_tick()
+    assert engine.igm.gates[0].status == "PASSED"
+    assert engine.igm.gates[1].status == "FAILED"
+    assert len(engine.error_details) == 1
 
 
 # --- Textual UI + Pilot integration tests ---
 
 
 @pytest.mark.skipif(not HAS_TEXTUAL, reason="textual not installed in this interpreter")
-def test_dual_oscilloscope_braille_rendering() -> None:
-    lines = render_dual_oscilloscope([120, 480, 1900, 3100, 420], [90, 320, 880, 640, 250], cols=36, rows=4)
-    assert len(lines) == 4
-    plain = [ln.plain for ln in lines]
-    assert "3300ms" in plain[0]
-    assert "1650ms" in plain[2]
-    assert "0ms" in plain[-1]
-    combined = "".join(plain)
+def test_oscilloscope_empty_vs_populated() -> None:
+    empty_lines = render_latency_oscilloscope([], cols=48, rows=4)
+    assert len(empty_lines) == 4
+    assert "awaiting real probe latency" in "".join(ln.plain for ln in empty_lines)
+
+    live_lines = render_latency_oscilloscope([120, 480, 910, 320], cols=36, rows=4)
+    assert len(live_lines) == 4
+    combined = "".join(ln.plain for ln in live_lines)
+    assert "0ms" in live_lines[-1].plain
     assert any(0x2800 <= ord(ch) <= 0x28FF for ch in combined)
 
 
 @pytest.mark.skipif(not HAS_TEXTUAL, reason="textual not installed in this interpreter")
-def test_textual_autocomplete_includes_demo() -> None:
-    matches = match_textual_autocomplete("/dem")
-    assert matches[0][0] == "/demo"
-    assert apply_textual_tab_completion("/dem") == "/demo "
-    assert apply_textual_tab_completion("/demo o") == "/demo on "
+def test_textual_autocomplete_supports_upgrade_and_errors() -> None:
+    assert any(tok == "/upgrade" for tok, _ in match_textual_autocomplete("/up"))
+    assert apply_textual_tab_completion("/err") == "/errors "
+    assert apply_textual_tab_completion("/upgrade ev") == "/upgrade eval "
 
 
 @pytest.mark.skipif(not HAS_TEXTUAL, reason="textual not installed in this interpreter")
-def test_textual_app_layout_hotkeys_and_modals(tmp_path: Path) -> None:
-    ctx = _make_ctx(tmp_path)
-    app = FrugalTextualApp(ctx=ctx, demo=True)
+def test_textual_app_empty_state_honest_display(tmp_path: Path) -> None:
+    ctx = _make_empty_ctx(tmp_path)
+    app = FrugalTextualApp(ctx=ctx)
 
     async def _run() -> None:
         async with app.run_test(size=(132, 40)) as pilot:
             await pilot.pause(0.1)
-
-            # Verify all 4 panes, header, and command bar mounted and rendered content
-            hdr_left = app.query_one("#hdr-left", Static).render()
-            assert "FRUGAL V1.4" in str(hdr_left)
-            assert "https://hbca.tech" in str(hdr_left)
-
-            badges = str(app.query_one("#incident-badges", Static).render())
-            assert "[CRIT:" in badges
-            assert "[MITIGATED:" in badges
-
+            hdr = str(app.query_one("#hdr-left", Static).render())
+            assert "UNCONFIGURED" in hdr
             arsenal = str(app.query_one("#arsenal-body", Static).render())
-            assert "[1:AST]" in arsenal
-            assert "Gate 1: POLICY" in arsenal
-            assert "Gate 4: PERFORMANCE" in arsenal
-
-            log = app.query_one("#event-log", RichLog)
-            assert len(log.lines) >= 7
-
-            # Press Enter on first incident -> opens DetailModal
-            lv = app.query_one("#incident-list", ListView)
-            lv.focus()
-            await pilot.press("enter")
+            assert "No pending upgrade request" in arsenal
+            assert "No deployments recorded" in arsenal
+            # Press `e` opens empty errors modal
+            await pilot.press("e")
             await pilot.pause(0.05)
-            assert isinstance(app.screen, DetailModal)
-
-            # Escape closes modal
-            await pilot.press("escape")
-            await pilot.pause(0.05)
-            assert not isinstance(app.screen, DetailModal)
-
-            # Press `/` -> focuses input and opens autocomplete popup
-            await pilot.press("slash")
-            await pilot.pause(0.05)
-            cmd_input = app.query_one("#cmd-input", Input)
-            assert app.focused is cmd_input
-            assert cmd_input.value == "/"
-            popup = app.query_one("#autocomplete-popup", Static)
-            assert popup.has_class("visible")
-
-            # Type "he" + Tab -> completes "/help " -> Enter opens help modal
-            await pilot.press("h", "e", "tab")
-            await pilot.pause(0.05)
-            assert cmd_input.value == "/help "
-            await pilot.press("enter")
-            await pilot.pause(0.2)
             assert isinstance(app.screen, DetailModal)
             await pilot.press("escape")
             await pilot.pause(0.05)
-
-            # Press `u` advances IGM gate in demo mode
-            prev_step = app.engine._igm_step_index
-            await pilot.press("u")
-            await pilot.pause(0.05)
-            assert app.engine._igm_step_index != prev_step
-
-            # Press `d` toggles demo mode off -> falls back to real 1-incident ledger
-            await pilot.press("d")
-            await pilot.pause(0.05)
-            assert app.engine.demo is False
-            assert len(app.engine.incidents) == 1
-
-            # Press `q` exits cleanly
             await pilot.press("q")
 
     asyncio.run(_run())
@@ -232,45 +220,119 @@ def test_textual_app_layout_hotkeys_and_modals(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(not HAS_TEXTUAL, reason="textual not installed in this interpreter")
-def test_textual_app_live_probe_hotkey_o(tmp_path: Path) -> None:
-    ctx = _make_ctx(tmp_path)
+def test_textual_app_live_probe_updates_all_panes_and_surfaces_sandbox_errors(tmp_path: Path) -> None:
+    ctx = _make_configured_ctx(tmp_path)
+    app = FrugalTextualApp(ctx=ctx)
 
-    def fake_executor(item_id, target, **kwargs):
+    def live_sim_probe_executor(item_id, target, **kwargs):
+        # Record a real finding into incident_ledger and emit real telemetry + sandbox error
+        app.engine.push_telemetry({
+            "kind": "tool_start",
+            "item_id": item_id,
+            "sub_item_id": item_id,
+            "target": target,
+            "step": "probe",
+            "angle": "baseline-fast",
+        })
+        app.engine.push_telemetry({
+            "kind": "health",
+            "item_id": item_id,
+            "latency_ms": 184,
+            "status_code": 200,
+            "url": target,
+        })
+        inc_summary = incident_ledger.record_incidents(
+            target,
+            [
+                {
+                    "tool_id": item_id,
+                    "vuln_class": "missing_hsts",
+                    "title": "Missing HSTS header on target",
+                    "severity": "high",
+                    "location": target,
+                    "evidence": "Strict-Transport-Security absent in HTTP 200 response",
+                }
+            ],
+            ledger_path=ctx.ledger_path,
+        )
+        app.engine.push_telemetry({
+            "kind": "tool_done",
+            "item_id": item_id,
+            "sub_item_id": item_id,
+            "target": target,
+            "ok": True,
+            "elapsed_ms": 184,
+            "findings": 1,
+            "error": None,
+        })
         return {
             "ok": True,
             "blocked": False,
             "item_id": item_id,
             "target": target,
-            "incidents": {"created": [], "updated": [], "reopened": []},
+            "incidents": inc_summary,
             "mitigated": [],
             "upgrade_requests": [],
-            "health_events": [{"status_code": 200, "latency_ms": 145}],
+            "health_events": [{"status_code": 200, "latency_ms": 184}],
         }
 
-    ctx.probe_executor = fake_executor
-    app = FrugalTextualApp(ctx=ctx, demo=False)
+    ctx.probe_executor = live_sim_probe_executor
 
     async def _run() -> None:
-        async with app.run_test(size=(120, 36)) as pilot:
+        async with app.run_test(size=(132, 40)) as pilot:
             await pilot.pause(0.1)
+            assert len(app.engine.incidents) == 0
+
+            # Press `o` -> triggers real probe pass via probe_loop.py
             await pilot.press("o")
+            await pilot.pause(0.45)
+
+            assert app.engine.sweeps == 1
+            assert app.engine.avg_latency_ms() == 184
+            assert len(app.engine.incidents) == 1
+            badges = str(app.query_one("#incident-badges", Static).render())
+            assert "[HIGH: 1]" in badges
+            assert "[OPEN: 1]" in badges
+
+            # Enter on incident opens DetailModal
+            lv = app.query_one("#incident-list", ListView)
+            lv.focus()
+            await pilot.press("enter")
+            await pilot.pause(0.05)
+            assert isinstance(app.screen, DetailModal)
+            await pilot.press("escape")
+            await pilot.pause(0.05)
+
+            # Slash command + Tab autocomplete -> `/status`
+            await pilot.press("slash")
+            await pilot.pause(0.05)
+            cmd_input = app.query_one("#cmd-input", Input)
+            assert app.focused is cmd_input
+            await pilot.press("s", "t", "tab")
+            await pilot.pause(0.05)
+            assert cmd_input.value == "/status "
+            await pilot.press("enter")
+            await pilot.pause(0.25)
+
+            # Verify sandbox exception surfaces cleanly in event stream without crashing
+            app.engine.push_telemetry({
+                "kind": "tool_done",
+                "item_id": "http_endpoint_enum",
+                "sub_item_id": "http_endpoint_enum",
+                "target": "http://10.211.55.10:8080",
+                "ok": False,
+                "elapsed_ms": 42,
+                "findings": 0,
+                "error": "File '/sandbox/script.py', line 96: URLError timed out",
+            })
             await pilot.pause(0.35)
-            assert app.engine.sweeps >= 1
-            assert app.ctx.pass_outcomes["clean"] >= 1
-            await pilot.press("q")
+            assert len(app.engine.error_details) >= 1
+            await pilot.press("e")
+            await pilot.pause(0.05)
+            assert isinstance(app.screen, DetailModal)
+            await pilot.press("escape")
+            await pilot.pause(0.05)
 
-    asyncio.run(_run())
-    assert app.return_code == 0
-
-
-@pytest.mark.skipif(not HAS_TEXTUAL, reason="textual not installed in this interpreter")
-def test_textual_app_compact_terminal_does_not_crash(tmp_path: Path) -> None:
-    ctx = _make_ctx(tmp_path)
-    app = FrugalTextualApp(ctx=ctx, demo=True)
-
-    async def _run() -> None:
-        async with app.run_test(size=(100, 30)) as pilot:
-            await pilot.pause(0.15)
             await pilot.press("q")
 
     asyncio.run(_run())

@@ -43,6 +43,7 @@ class TuiContext:
     scope_path: Path = config.SCOPE_FILE
     ledger_path: Path = config.INCIDENTS_LEDGER_FILE
     probe_state_path: Path = config.PROBE_STATE_FILE
+    orchestrator_state_path: Path = config.ORCHESTRATOR_STATE_FILE
     candidates_dir: Path = config.CANDIDATES_DIR
     verdicts_dir: Path = config.VERDICTS_DIR
     approvals_dir: Path = config.APPROVALS_DIR
@@ -60,6 +61,8 @@ class TuiContext:
     phase_subtitle: str = ""
     on_event: Callable[[str], None] | None = None
     on_step: Callable[[str, str], None] | None = None
+    on_telemetry: Callable[[dict], None] | None = None
+    on_gate: Callable[[int, str, str, str], None] | None = None
     start_bg_prober: Callable[[int, str | None], str] | None = None
     stop_bg_prober: Callable[[], str] | None = None
     probe_executor: Callable | None = None
@@ -130,6 +133,7 @@ def _handle_probe(args: list[str], ctx: TuiContext) -> CommandResult:
             default_dir=ctx.arsenal_default_dir, live_dir=ctx.arsenal_live_dir,
             ledger_path=ctx.ledger_path, candidates_dir=ctx.candidates_dir,
             executor=ctx.probe_executor, on_event=ctx.on_event, on_step=ctx.on_step,
+            on_telemetry=ctx.on_telemetry,
         )
         avg_ms, kind = record_outcome_metrics(ctx, outcome)
         if not outcome.get("ok") and outcome.get("error"):
@@ -214,7 +218,10 @@ def _handle_upgrades(args: list[str], ctx: TuiContext) -> CommandResult:
             if ctx.on_event:
                 ctx.on_event(f"▶ IEM 4-gate evaluating {meta['id']}...")
             verdict, _ = run_evaluation.evaluate_candidate(
-                out_dir / meta["artifact_filename"], candidate_id=meta["id"], verdicts_dir=ctx.verdicts_dir
+                out_dir / meta["artifact_filename"],
+                candidate_id=meta["id"],
+                verdicts_dir=ctx.verdicts_dir,
+                on_gate=ctx.on_gate,
             )
         except Exception as exc:
             return CommandResult(False, f"Upgrade eval failed: {exc}")
@@ -290,7 +297,7 @@ def execute_slash_command(raw: str, ctx: TuiContext) -> CommandResult:
         return _handle_incidents(args, ctx)
     if cmd == "/arsenal":
         return _handle_arsenal(args, ctx)
-    if cmd == "/upgrades":
+    if cmd in ("/upgrades", "/upgrade"):
         return _handle_upgrades(args, ctx)
     if cmd in ("/approve", "/deploy", "/rollback"):
         return _handle_deploy_gate(cmd, args, ctx)

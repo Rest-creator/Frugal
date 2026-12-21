@@ -83,11 +83,18 @@ Screen {
     padding-left: 1;
 }
 
-#swarm-matrix {
+#swarm-scroll {
     height: 5;
     width: 100%;
     background: #000000;
     border-top: solid #1E293B;
+    scrollbar-color: #1E293B;
+    scrollbar-background: #000000;
+}
+
+#swarm-matrix {
+    width: 100%;
+    background: #000000;
 }
 
 /* 3. Middle Row: Pane 2 (55%) + Pane 3 (45%) */
@@ -146,11 +153,17 @@ Screen {
     border-title-color: #22C55E;
 }
 
-#arsenal-body {
+#arsenal-scroll {
     height: 1fr;
     width: 100%;
     background: #000000;
-    overflow-y: auto;
+    scrollbar-color: #1E293B;
+    scrollbar-background: #000000;
+}
+
+#arsenal-body {
+    width: 100%;
+    background: #000000;
 }
 
 /* 4. Pane 4: Live Event Stream & Autonomous Action Log */

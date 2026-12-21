@@ -199,6 +199,7 @@ def execute_arsenal_item(
     profile_executor: Callable | None = None,
     on_event: Callable[[str], None] | None = None,
     on_step: Callable[[str, str], None] | None = None,
+    on_telemetry: Callable[[dict], None] | None = None,
     reconcile: bool = True,
 ) -> dict:
     """Execute one arsenal profile, probe, or chain with scope, ledger, and friction handling."""
@@ -227,15 +228,56 @@ def execute_arsenal_item(
         angle_lbl = str(clamped.get("angle_name") or clamped.get("name") or "default")
         if on_step:
             on_step(item["id"], step_label or sub_item["id"])
+        if on_telemetry:
+            on_telemetry({
+                "kind": "tool_start",
+                "item_id": item["id"],
+                "sub_item_id": sub_item["id"],
+                "target": sub_target,
+                "step": step_label or sub_item["kind"],
+                "angle": angle_lbl,
+            })
         if on_event:
             on_event(f"▶ Firing {sub_item['id']} -> {sub_target} (angle: {angle_lbl})")
         t0 = time.monotonic()
         fn = p_exec if sub_item["kind"] == "probe" else f_exec
         res = fn(sub_item, sub_target, clamped, scope_policy=active_policy, scope_path=scope_path)
         elapsed_s = time.monotonic() - t0
+        elapsed_ms = int(elapsed_s * 1000)
         executed_tools.update(res.get("tool_ids") or [sub_item["id"]])
         evs = list(res.get("events") or [])
         n_find = sum(1 for e in evs if e.get("type") == "finding")
+        step_health = [e for e in evs if e.get("type") == "health"]
+        if on_telemetry:
+            if step_health:
+                for hev in step_health:
+                    on_telemetry({
+                        "kind": "health",
+                        "item_id": sub_item["id"],
+                        "parent_item_id": item["id"],
+                        "url": str(hev.get("url") or sub_target),
+                        "status_code": int(hev.get("status_code", 0)),
+                        "latency_ms": int(hev.get("latency_ms", 0)),
+                    })
+            else:
+                on_telemetry({
+                    "kind": "health",
+                    "item_id": sub_item["id"],
+                    "parent_item_id": item["id"],
+                    "url": sub_target,
+                    "status_code": 200 if res.get("ok") else 0,
+                    "latency_ms": elapsed_ms,
+                })
+            on_telemetry({
+                "kind": "tool_done",
+                "item_id": item["id"],
+                "sub_item_id": sub_item["id"],
+                "target": sub_target,
+                "ok": bool(res.get("ok")),
+                "elapsed_ms": elapsed_ms,
+                "findings": n_find,
+                "error": str(res["error"]) if (not res.get("ok") and res.get("error")) else None,
+            })
         if not res.get("ok") and res.get("error"):
             step_errors.append(str(res["error"]))
             if on_event:

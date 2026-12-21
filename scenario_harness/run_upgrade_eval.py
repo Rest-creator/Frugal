@@ -261,20 +261,38 @@ def evaluate_upgrade_candidate(
     protected_dir: Path = config.PROTECTED_BENCHMARKS_DIR,
     scope_path: Path = config.SCOPE_FILE,
     scope_policy: dict | None = None,
+    on_gate=None,
 ) -> tuple[list[dict], list[dict], str | None]:
     """Run all 4 safety & signal gates; return (gate_results, failure_summary, rejection_reason)."""
     safety_policy = load_safety_policy(protected_dir)
     active_scope = scope_policy if scope_policy is not None else (scope.load_scope(scope_path) or scope.default_policy())
     kind = str(candidate_meta.get("candidate_kind") or "")
 
+    def _emit_gate(no: int, name: str, status: str, detail: str) -> None:
+        if on_gate:
+            on_gate(no, name, status, detail)
+
+    _emit_gate(1, "POLICY", "running", "Validating UPG-SAFETY-001 & AST...")
     g1 = gate_static_safety(artifact_path, kind, safety_policy, active_scope)
+    _emit_gate(1, "POLICY", "passed" if g1["pass"] else "failed", str(g1.get("evidence_ref", "")))
+
+    _emit_gate(2, "SCOPE", "running", "Checking target allowlist & literals...")
     g2 = gate_scope_allowlist(artifact_path, kind, safety_policy)
+    _emit_gate(2, "SCOPE", "passed" if g2["pass"] else "failed", str(g2.get("evidence_ref", "")))
+
     if g1["pass"] and g2["pass"]:
+        _emit_gate(3, "SANDBOX", "running", "Executing --network=none blast-radius harness...")
         g3, events = gate_sandbox_blast_radius(artifact_path, kind, safety_policy)
+        _emit_gate(3, "SANDBOX", "passed" if g3["pass"] else "failed", str(g3.get("evidence_ref", "")))
+
+        _emit_gate(4, "SIGNAL", "running", "Evaluating signal quality & FP budget...")
         g4 = gate_signal_quality(kind, events, safety_policy)
+        _emit_gate(4, "SIGNAL", "passed" if g4["pass"] else "failed", str(g4.get("evidence_ref", "")))
     else:
         g3 = {"test_id": "GATE-3-BLAST-RADIUS-LIVENESS", "suite": "upgrade_safety", "pass": False, "metrics": {}, "evidence_ref": "Skipped: Gate 1/2 safety check failed.", "stderr": None}
         g4 = {"test_id": "GATE-4-SIGNAL-QUALITY", "suite": "upgrade_safety", "pass": False, "metrics": {}, "evidence_ref": "Skipped: Gate 1/2 safety check failed.", "stderr": None}
+        _emit_gate(3, "SANDBOX", "failed", str(g3["evidence_ref"]))
+        _emit_gate(4, "SIGNAL", "failed", str(g4["evidence_ref"]))
 
     gates = [g1, g2, g3, g4]
     failures = [

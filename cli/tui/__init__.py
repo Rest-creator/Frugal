@@ -6,10 +6,10 @@ import sys
 from .commands import TuiContext
 
 
-def run_tui(ctx: TuiContext | None = None, *, demo: bool = False, use_curses: bool = False) -> int:
-    """Launch Frugal's interactive TUI.
+def run_tui(ctx: TuiContext | None = None, *, use_curses: bool = False) -> int:
+    """Launch Frugal's interactive live TUI.
 
-    Uses the rich real-time Textual TUI when `textual` is installed and `use_curses` is False;
+    Uses the real-time Textual TUI when `textual` is installed and `use_curses` is False;
     gracefully falls back to the stdlib curses TUI (`cli.tui.app`) otherwise, and to the
     line-oriented REPL when stdin/stdout are not a TTY.
     """
@@ -22,7 +22,7 @@ def run_tui(ctx: TuiContext | None = None, *, demo: bool = False, use_curses: bo
         try:
             from .textual_app import run_textual_tui
 
-            return run_textual_tui(ctx=ctx, demo=demo)
+            return run_textual_tui(ctx=ctx)
         except ImportError:
             pass
 

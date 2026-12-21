@@ -158,6 +158,7 @@ def evaluate_candidate(
     verdicts_dir: Path = VERDICTS_DIR,
     baseline_path: Path | None = None,
     run_integrity_script: bool = True,
+    on_gate=None,
 ) -> tuple[dict, Path]:
     candidate_path = candidate_path.resolve()
     cid = candidate_id or candidate_path.stem
@@ -200,7 +201,7 @@ def evaluate_candidate(
         from scenario_harness.run_upgrade_eval import evaluate_upgrade_candidate  # noqa: E402
 
         gate_results, failure_summary, rejection_reason = evaluate_upgrade_candidate(
-            candidate_path, cand_meta, protected_dir=protected_dir
+            candidate_path, cand_meta, protected_dir=protected_dir, on_gate=on_gate
         )
         all_passed = len(failure_summary) == 0
         evaluated_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())

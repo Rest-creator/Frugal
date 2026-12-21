@@ -1,19 +1,27 @@
-"""FRUGAL V1.4 — Rich, Real-Time, High-Density Textual TUI.
+"""FRUGAL V1.4 — Live High-Density Textual Cyber Ops TUI.
 
-Implements the 4-pane cyber operations console:
-  - Header Bar: Target, IEM seal, Circuit Breaker, Cycle, RPS meter, blinking Health & Clock
-  - Pane 1: Probe Telemetry & Live Swarm Heartbeat (dual-wave Braille oscilloscope + avatar + 5-tool matrix)
-  - Pane 2 (55%): Deduplicated Incident Ledger & Vulnerabilities (severity badges + scrollable list + detail modal)
-  - Pane 3 (45%): Arsenal & Self-Improvement Pipeline (IGM 4-gate tree + status banner)
-  - Pane 4: Live Event Stream & Autonomous Action Log (colorized scrollable RichLog)
-  - Bottom Command Bar: `/` slash commands with Tab autocomplete + `o`/`p`/`u`/`d`/`q` hotkeys
+100% live backend state — zero mock/demo data or synthetic waveforms:
+  - Header Bar: Scope-validated Target, Sandbox health, IEM SHA-256 seal,
+    Circuit Breaker, real rolling RPS vs cap, Cycle #, Health %, live clock
+  - Pane 1: Probe Telemetry & Live Swarm Heartbeat (rolling 60s real latency
+    Braille oscilloscope + lifecycle avatar + dynamic arsenal/registry matrix)
+  - Pane 2 (55%): Deduplicated Incident Ledger (`reporter/incident_ledger.py`)
+  - Pane 3 (45%): Arsenal & Self-Improvement Pipeline (`arsenal/`, `igm/`,
+    `scenario_harness/`, `deploy_actor/`, `orchestrator/run_cycle.py`)
+  - Pane 4: Live Event Stream & Autonomous Action Log (thread-safe queue +
+    full traceback/error capture viewable via `e` or `/errors`)
+  - Bottom Command Bar: `/` slash commands with inline Tab autocomplete +
+    `o` once, `p` auto loop, `u` eval upgrade, `e` errors, `q` quit
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import sys
 import threading
 import time
+import traceback
 from typing import Any, Sequence
 
 from rich.text import Text
@@ -24,15 +32,22 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Input, ListItem, ListView, RichLog, Static
 
-from orchestrator import probe_loop
+from orchestrator import probe_loop, run_cycle as orchestrator_cycle
 
 from .braille import BRAILLE_BASE, BrailleCanvas
 from .commands import CommandResult, TuiContext, execute_slash_command, record_outcome_metrics
-from .textual_state import AVATAR_FRAMES, LogEvent, TelemetryEngine
+from .textual_state import (
+    AVATAR_ACTIVE_FRAMES,
+    SPINNER_FRAMES,
+    LiveTelemetryEngine,
+    LogEvent,
+    SwarmToolState,
+)
 from .widgets import SLASH_SPEC, fit_text, match_slash_autocomplete
 
-EXTRA_SLASH_SPEC: tuple[tuple[str, str], ...] = SLASH_SPEC + (
-    ("/demo", "on | off | toggle live swarm simulation"),
+LIVE_SLASH_SPEC: tuple[tuple[str, str], ...] = SLASH_SPEC + (
+    ("/upgrade", "alias for /upgrades (list | eval <REQ-id> | inspect <VID>)"),
+    ("/errors", "open captured sandbox & backend tracebacks"),
 )
 
 STYLE_TO_HEX: dict[str, str] = {
@@ -63,17 +78,17 @@ SEVERITY_SHORT: dict[str, str] = {
 
 
 def match_textual_autocomplete(prefix: str, *, extra_ids: Sequence[str] = ()) -> list[tuple[str, str]]:
-    """Autocomplete slash commands including `/demo`."""
+    """Autocomplete live slash commands including `/upgrade` and `/errors`."""
     stripped = prefix.lstrip()
     if not stripped.startswith("/"):
         return []
     parts = stripped.split()
     if len(parts) <= 1 and not stripped.endswith(" "):
         q = parts[0].lower() if parts else "/"
-        return [(cmd, hint) for cmd, hint in EXTRA_SLASH_SPEC if cmd.startswith(q)]
-    if parts[0].lower() == "/demo":
-        arg = "" if stripped.endswith(" ") else parts[-1].lower()
-        return [(tok, desc) for tok, desc in (("on", "enable live swarm simulation"), ("off", "return to real backend")) if tok.startswith(arg)]
+        return [(cmd, hint) for cmd, hint in LIVE_SLASH_SPEC if cmd.startswith(q)]
+    if parts[0].lower() == "/upgrade":
+        rebuilt = "/upgrades" + stripped[len("/upgrade") :]
+        return match_slash_autocomplete(rebuilt, extra_ids=extra_ids)
     return match_slash_autocomplete(prefix, extra_ids=extra_ids)
 
 
@@ -89,70 +104,82 @@ def apply_textual_tab_completion(cmd_buf: str, *, extra_ids: Sequence[str] = ())
     return cmd_buf.rsplit(" ", 1)[0] + " " + tok + " "
 
 
-def render_dual_oscilloscope(
-    primary: Sequence[int | float],
-    secondary: Sequence[int | float],
+def render_latency_oscilloscope(
+    latencies: Sequence[int | float],
     *,
     cols: int,
     rows: int = 4,
-    y_max: float = 3300.0,
+    threshold_ms: float = 3000.0,
 ) -> list[Text]:
-    """Render a dual-color (yellow + cyan) 2x4 Braille oscilloscope with Y-axis labels."""
+    """Render a real per-probe latency Braille oscilloscope (empty grid when idle)."""
     cols = max(12, cols)
     rows = max(3, rows)
-    c1 = BrailleCanvas(cols, rows)
-    c2 = BrailleCanvas(cols, rows)
+    clean = [max(0.0, float(v)) for v in latencies]
 
-    def _plot_wave(canvas: BrailleCanvas, series: Sequence[int | float]) -> None:
-        if not series:
-            return
-        window = [max(0.0, float(v)) for v in list(series)[-canvas.px_w :]]
-        n = len(window)
-        pts: list[tuple[int, int]] = []
-        for idx, val in enumerate(window):
-            x = int(round((idx / max(1, n - 1)) * (canvas.px_w - 1))) if n > 1 else canvas.px_w - 1
-            ratio = max(0.0, min(1.0, val / y_max)) if y_max > 0 else 0.0
-            y = int(round((1.0 - ratio) * (canvas.px_h - 1)))
-            pts.append((x, y))
-        for i, (x, y) in enumerate(pts):
-            canvas.set_pixel(x, y)
-            if i > 0:
-                px, py = pts[i - 1]
-                canvas.draw_line(px, py, x, y)
+    if not clean:
+        rendered: list[Text] = []
+        y_labels = [f"{int(threshold_ms):>4}ms", "", f"{int(threshold_ms / 2):>4}ms", "   0ms"][:rows]
+        if len(y_labels) < rows:
+            y_labels = [""] * rows
+        y_labels[0] = f"{int(threshold_ms):>4}ms"
+        y_labels[rows // 2] = f"{int(threshold_ms / 2):>4}ms"
+        y_labels[-1] = "   0ms"
+        mid_row = rows // 2
+        msg = " Idle — awaiting real probe latency samples (press 'o' to probe) "
+        for r in range(rows):
+            line = Text()
+            line.append(f"{y_labels[r]:>6} ", style="#475569")
+            line.append("│", style="#1E293B")
+            if r == mid_row:
+                pad_l = max(0, (cols - len(msg)) // 2)
+                trimmed = fit_text(msg, cols, pad=False)
+                line.append(" " * pad_l, style="#000000")
+                line.append(trimmed, style="#64748B")
+            else:
+                line.append("".join("·" if c % 4 == 0 else " " for c in range(cols)), style="#1E293B")
+            rendered.append(line)
+        return rendered
 
-    _plot_wave(c1, primary)
-    _plot_wave(c2, secondary)
+    peak = max(clean)
+    y_max = max(threshold_ms, peak * 1.15, 500.0)
+    canvas = BrailleCanvas(cols, rows)
+
+    window = clean[-canvas.px_w :]
+    n = len(window)
+    pts: list[tuple[int, int]] = []
+    for idx, val in enumerate(window):
+        x = int(round((idx / max(1, n - 1)) * (canvas.px_w - 1))) if n > 1 else canvas.px_w - 1
+        ratio = max(0.0, min(1.0, val / y_max)) if y_max > 0 else 0.0
+        y = int(round((1.0 - ratio) * (canvas.px_h - 1)))
+        pts.append((x, y))
+    for i, (x, y) in enumerate(pts):
+        canvas.set_pixel(x, y)
+        if i > 0:
+            px, py = pts[i - 1]
+            canvas.draw_line(px, py, x, y)
 
     y_labels = [""] * rows
     y_labels[0] = f"{int(y_max):>4}ms"
     y_labels[rows // 2] = f"{int(y_max / 2):>4}ms"
     y_labels[-1] = "   0ms"
-
-    rendered: list[Text] = []
     mid_row = rows // 2
+
+    rendered = []
     for r in range(rows):
         line = Text()
         line.append(f"{y_labels[r]:>6} ", style="#64748B")
         line.append("│", style="#1E293B")
         for c in range(cols):
-            m1 = c1._grid[r][c]
-            m2 = c2._grid[r][c]
-            if m1 and m2:
-                ch = chr(BRAILLE_BASE | m1 | m2)
-                color = "#EF4444" if r == 0 else "#FACC15"
-                line.append(ch, style=f"bold {color}")
-            elif m1:
-                ch = chr(BRAILLE_BASE | m1)
+            mask = canvas._grid[r][c]
+            if mask:
+                ch = chr(BRAILLE_BASE | mask)
                 if r == 0:
-                    color = "#EF4444"
+                    color = "bold #EF4444"
                 elif r == 1:
-                    color = "#FACC15"
+                    color = "bold #FACC15"
                 else:
-                    color = "#F59E0B"
+                    color = "#22D3EE"
                 line.append(ch, style=color)
-            elif m2:
-                ch = chr(BRAILLE_BASE | m2)
-                line.append(ch, style="#22D3EE")
             else:
                 if r == mid_row and c % 3 == 0:
                     line.append("·", style="#1E293B")
@@ -162,8 +189,18 @@ def render_dual_oscilloscope(
     return rendered
 
 
+def render_indeterminate_bar(tick: int, width: int = 16) -> tuple[str, int, int]:
+    """Return `(bar_str, pulse_start, pulse_end)` for an honest indeterminate running bar."""
+    seg_w = 4
+    span = max(1, width - seg_w + 1)
+    pos = tick % span
+    chars = ["."] * width
+    for i in range(pos, min(width, pos + seg_w)):
+        chars[i] = "="
+    return "".join(chars), pos, min(width, pos + seg_w)
+
+
 def format_log_event(ev: LogEvent) -> Text:
-    """Format a single `LogEvent` into a richly styled Rich `Text` line."""
     color = STYLE_TO_HEX.get(ev.style, "#E2E8F0")
     line = Text()
     line.append(f"[{ev.timestamp}] ", style="#64748B")
@@ -171,6 +208,26 @@ def format_log_event(ev: LogEvent) -> Text:
     line.append(f"[{ev.tag}] ", style=f"bold {color}")
     line.append(ev.message, style="#E2E8F0" if ev.style not in ("red", "dim") else color)
     return line
+
+
+def format_incident_footer(incident: dict[str, Any] | None) -> Text:
+    if not incident or not incident.get("incident_id"):
+        return Text("No incident selected · press 'o' to probe or Enter on a finding for full evidence.", style="#64748B")
+    ev_raw = incident.get("evidence")
+    snippet = ev_raw.get("snippet", "") if isinstance(ev_raw, dict) else str(ev_raw or "")
+    loc = str(incident.get("location") or incident.get("target") or "")
+    tool = str(incident.get("tool_id") or "")
+    seen = str(incident.get("last_seen") or "")
+    t = Text()
+    t.append(f"{incident['incident_id']} ", style="bold #22D3EE")
+    t.append(f"[{tool}] ", style="#F59E0B")
+    if loc:
+        t.append(f"@ {loc} ", style="#94A3B8")
+    if snippet:
+        t.append(f"— {fit_text(snippet, 64, pad=False)} ", style="#E2E8F0")
+    if seen:
+        t.append(f"(last: {seen})", style="#64748B")
+    return t
 
 
 class CommandInput(Input):
@@ -203,7 +260,7 @@ class CommandInput(Input):
 
 
 class IncidentItem(ListItem):
-    """Selectable incident ledger row."""
+    """Selectable real incident ledger row."""
 
     def __init__(self, incident: dict[str, Any], rendered: Text) -> None:
         super().__init__(Static(rendered))
@@ -211,7 +268,7 @@ class IncidentItem(ListItem):
 
 
 class DetailModal(ModalScreen[None]):
-    """Scrollable inspection modal for incidents, verdicts, arsenal items, and help."""
+    """Scrollable inspection modal for incidents, verdicts, arsenal items, errors, and help."""
 
     BINDINGS = [
         Binding("escape", "close", "Close"),
@@ -237,27 +294,30 @@ class DetailModal(ModalScreen[None]):
 
 
 class FrugalTextualApp(App[int]):
-    """High-density real-time cyber operations TUI for FRUGAL V1.4."""
+    """Live high-density cyber operations TUI for FRUGAL V1.4 (zero mock/demo paths)."""
 
     CSS_PATH = "textual_app.tcss"
     TITLE = "FRUGAL V1.4"
     ENABLE_COMMAND_PALETTE = False
 
-    def __init__(self, ctx: TuiContext | None = None, *, demo: bool = False) -> None:
+    def __init__(self, ctx: TuiContext | None = None) -> None:
         super().__init__()
         self.ctx = ctx or TuiContext()
-        self.engine = TelemetryEngine(self.ctx, demo=demo)
+        self.engine = LiveTelemetryEngine(self.ctx)
         self._op_lock = threading.Lock()
         self._bg_stop = threading.Event()
         self._bg_thread: threading.Thread | None = None
         self._last_incident_sig: list[tuple[str, str, str, int]] = []
+        self._selected_incident: dict[str, Any] | None = None
         self._disk_refresh_ticks = 0
 
-        # Wire context hooks so live backend operations stream directly into Pane 4
+        # Wire all real backend callbacks into the thread-safe engine queue
         self.ctx.on_event = self._on_backend_event
         self.ctx.on_step = self._on_backend_step
-        self.ctx.start_bg_prober = self._start_bg_prober
-        self.ctx.stop_bg_prober = self._stop_bg_prober
+        self.ctx.on_telemetry = self.engine.push_telemetry
+        self.ctx.on_gate = self.engine.push_gate
+        self.ctx.start_bg_prober = self._start_auto_loop
+        self.ctx.stop_bg_prober = self._stop_auto_loop
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="header-bar"):
@@ -268,12 +328,13 @@ class FrugalTextualApp(App[int]):
 
         pane1 = Vertical(id="pane-telemetry", classes="panel")
         pane1.border_title = "[ ⚡ PROBE TELEMETRY & LIVE SWARM HEARTBEAT ]"
-        pane1.border_subtitle = "o:once · p:auto · d:demo"
+        pane1.border_subtitle = "o:once · p:auto · u:eval"
         with pane1:
             with Horizontal(id="telemetry-top"):
                 yield Static("", id="oscilloscope-box")
                 yield Static("", id="avatar-box")
-            yield Static("", id="swarm-matrix")
+            with VerticalScroll(id="swarm-scroll"):
+                yield Static("", id="swarm-matrix")
 
         with Horizontal(id="mid-row"):
             pane2 = Vertical(id="pane-incidents", classes="panel")
@@ -288,11 +349,12 @@ class FrugalTextualApp(App[int]):
             pane3.border_title = "[ ⚙ ARSENAL & SELF-IMPROVEMENT PIPELINE (IGM) ]"
             pane3.border_subtitle = "u:eval"
             with pane3:
-                yield Static("", id="arsenal-body")
+                with VerticalScroll(id="arsenal-scroll"):
+                    yield Static("", id="arsenal-body")
 
         pane4 = Vertical(id="pane-events", classes="panel")
         pane4.border_title = "[ 📡 LIVE EVENT STREAM & AUTONOMOUS ACTION LOG ]"
-        pane4.border_subtitle = "real-time stream"
+        pane4.border_subtitle = "e:errors · scroll:↑↓"
         with pane4:
             yield RichLog(id="event-log", highlight=False, markup=False, auto_scroll=True, wrap=True)
 
@@ -303,7 +365,7 @@ class FrugalTextualApp(App[int]):
         with Horizontal(id="command-bar"):
             yield Static("frugal > ", id="cmd-prefix")
             yield CommandInput(
-                placeholder="(press '/' for slash commands • 'o' once • 'p' auto • 'u' eval upgrade • 'd' demo • 'q' quit)",
+                placeholder="(press '/' for slash commands • 'o' once • 'p' auto • 'u' eval upgrade • 'e' errors • 'q' quit)",
                 id="cmd-input",
                 select_on_focus=False,
             )
@@ -311,35 +373,36 @@ class FrugalTextualApp(App[int]):
     def on_mount(self) -> None:
         self._render_all()
         self._flush_event_log()
-        # Focus incident list initially so single-key hotkeys (o, p, u, d, /, q) work immediately
         self.query_one("#incident-list", ListView).focus()
+        self._check_sandbox_worker()
         self.set_interval(0.25, self._on_tick)
 
     def on_unmount(self) -> None:
         self._bg_stop.set()
 
-    # --- Backend hooks (may be called from worker threads) ---
+    @work(thread=True)
+    def _check_sandbox_worker(self) -> None:
+        self.engine.check_sandbox_health()
+
+    # --- Thread-safe backend callbacks ---
 
     def _on_backend_event(self, message: str) -> None:
-        style = "cyan"
-        icon = "▶"
-        tag = "SWARM"
         low = message.lower()
-        if "crit" in low or "fail" in low or "block" in low or "error" in low:
-            style, icon, tag = "red", "✖", "ALERT"
-        elif "finding" in low or "incident" in low or "inc-" in low:
-            style, icon, tag = "amber", "★", "FINDING"
+        if message.startswith("✖ ") and " error (" in message:
+            # Already captured with full traceback by `tool_done` telemetry event
+            return
+        if any(k in low for k in ("error", "fail", "block", "traceback", "exception")):
+            self.engine.push_log("✖", "BACKEND", message, "red", full_error=message)
+        elif any(k in low for k in ("finding", "incident", "inc-")):
+            self.engine.push_log("★", "FINDING", message, "amber")
         elif "igm" in low or "upgrade" in low:
-            style, icon, tag = "yellow", "⚡", "IGM-GEN"
+            self.engine.push_log("⚡", "IGM", message, "yellow")
         elif "iem" in low or "gate" in low or "harness" in low:
-            style, icon, tag = "yellow", "⚙", "HARNESS"
-        elif "deploy" in low or "pass" in low or "approv" in low:
-            style, icon, tag = "green", "✔", "DEPLOY"
-        self.engine.emit(icon, tag, message, style)
-        try:
-            self.call_from_thread(self._flush_event_log)
-        except RuntimeError:
-            pass
+            self.engine.push_log("⚙", "HARNESS", message, "yellow")
+        elif any(k in low for k in ("deploy", "done", "approv", "pass")):
+            self.engine.push_log("✔", "SWARM", message, "green")
+        else:
+            self.engine.push_log("▶", "SWARM", message, "cyan")
 
     def _on_backend_step(self, arsenal_id: str, label: str) -> None:
         self.ctx.active_arsenal_id = arsenal_id
@@ -347,20 +410,21 @@ class FrugalTextualApp(App[int]):
         self.ctx.phase = "probing"
         self.ctx.phase_subtitle = f"{arsenal_id}: {label}"
 
-    # --- Background continuous prober ---
+    # --- Continuous autonomous loop (`p` / `/probe start`) ---
 
-    def _start_bg_prober(self, interval: int, target: str | None) -> str:
+    def _start_auto_loop(self, interval: int, target: str | None) -> str:
         if self._bg_thread and self._bg_thread.is_alive():
-            return "Continuous prober already running."
+            return "Continuous autonomous loop already running."
         self._bg_stop.clear()
-        self.engine.running = True
+        self.engine.continuous_running = True
         self.ctx.phase = "probing"
-        self.ctx.phase_subtitle = f"continuous ({interval}s)"
+        self.ctx.phase_subtitle = f"auto loop ({interval}s)"
 
         def _loop() -> None:
             while not self._bg_stop.is_set():
                 if self._op_lock.acquire(blocking=False):
                     try:
+                        # 1. Execute one real rotating probe pass via orchestrator/probe_loop.py
                         outcome = probe_loop.run_probe_pass(
                             target=target,
                             state_path=self.ctx.probe_state_path,
@@ -372,54 +436,85 @@ class FrugalTextualApp(App[int]):
                             executor=self.ctx.probe_executor,
                             on_event=self._on_backend_event,
                             on_step=self._on_backend_step,
+                            on_telemetry=self.engine.push_telemetry,
                         )
                         record_outcome_metrics(self.ctx, outcome)
-                        self.engine.record_live_probe(outcome)
+                        self.engine.ingest_probe_outcome(outcome)
                         res = outcome.get("result") or {}
-                        if res.get("blocked"):
-                            self.engine.emit("✖", "SCOPE", str(res.get("error")), "red")
-                        else:
-                            st = outcome.get("state") or {}
-                            self.engine.emit(
-                                "✔",
-                                "SWARM",
-                                f"Pass #{st.get('pass_count', '?')} ({res.get('item_id')}) complete · CB={'OPEN' if st.get('circuit_open') else 'CLOSED'}",
-                                "green",
+                        if outcome.get("circuit_open"):
+                            self.engine.push_log(
+                                "✖",
+                                "CIRCUIT BREAKER",
+                                str(outcome.get("error") or "Circuit breaker OPEN — pausing auto loop."),
+                                "red",
+                                full_error=str(outcome.get("error") or "Circuit breaker OPEN"),
                             )
-                        try:
-                            self.call_from_thread(self._render_all)
-                            self.call_from_thread(self._flush_event_log)
-                        except RuntimeError:
                             break
+                        if res.get("blocked"):
+                            self.engine.push_log("✖", "SCOPE", str(res.get("error")), "red", full_error=str(res.get("error")))
+                            break
+                        st = outcome.get("state") or {}
+                        self.engine.push_log(
+                            "✔",
+                            "PROBE",
+                            f"Pass #{st.get('pass_count', '?')} ({res.get('item_id')} · {st.get('last_angle')}) complete",
+                            "green",
+                        )
+
+                        # 2. Advance orchestrator/run_cycle.py jobs (only if findings/upgrades exist & not stopped)
+                        if not self._bg_stop.is_set() and orchestrator_cycle.discover_findings(self.ctx.candidates_dir):
+                            self.ctx.phase = "cycle"
+                            buf = io.StringIO()
+                            try:
+                                with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                                    orchestrator_cycle.run_cycle(
+                                        probe_first=False,
+                                        state_path=self.ctx.orchestrator_state_path,
+                                        candidates_dir=self.ctx.candidates_dir,
+                                        approvals_dir=self.ctx.approvals_dir,
+                                        post_deploy_verify=False,
+                                    )
+                                for ln in buf.getvalue().splitlines()[:6]:
+                                    if ln.strip():
+                                        self.engine.push_log("⚙", "CYCLE", ln.strip(), "cyan")
+                            except Exception:
+                                tb = traceback.format_exc()
+                                self.engine.push_log("✖", "CYCLE", tb.splitlines()[-1], "red", full_error=tb)
+                            self.ctx.phase = "probing"
+                    except Exception:
+                        tb = traceback.format_exc()
+                        self.engine.push_log("✖", "AUTO", tb.splitlines()[-1], "red", full_error=tb)
                     finally:
+                        self.ctx.active_arsenal_id = None
+                        self.ctx.active_step_label = ""
                         self._op_lock.release()
                 self._bg_stop.wait(max(2, interval))
-            self.engine.running = self.engine.demo
+            self.engine.continuous_running = False
             self.ctx.phase = "idle"
             self.ctx.active_arsenal_id = None
             self.ctx.active_step_label = ""
 
-        self._bg_thread = threading.Thread(target=_loop, daemon=True, name="frugal-bg-prober")
+        self._bg_thread = threading.Thread(target=_loop, daemon=True, name="frugal-auto-loop")
         self._bg_thread.start()
-        self.engine.emit("▶", "SWARM", f"Continuous probing started (interval={interval}s).", "cyan")
-        return f"Continuous probing started (every {interval}s)."
+        self.engine.push_log("▶", "AUTO", f"Continuous probe + orchestrator loop started (interval={interval}s).", "cyan")
+        return f"Continuous autonomous loop started (every {interval}s)."
 
-    def _stop_bg_prober(self) -> str:
+    def _stop_auto_loop(self) -> str:
         if not (self._bg_thread and self._bg_thread.is_alive()):
-            self.engine.running = self.engine.demo
-            return "Continuous prober was not running."
+            self.engine.continuous_running = False
+            return "Continuous autonomous loop is not running."
         self._bg_stop.set()
-        self.engine.running = self.engine.demo
+        self.engine.continuous_running = False
         self.ctx.phase = "idle"
-        self.engine.emit("ℹ", "SWARM", "Continuous probing stopped.", "amber")
-        return "Continuous probing stopped."
+        self.engine.push_log("ℹ", "AUTO", "Stopping continuous autonomous loop...", "amber")
+        return "Stopping continuous autonomous loop."
 
-    # --- 250ms Reactive Tick ---
+    # --- 4Hz Reactive UI Tick ---
 
     def _on_tick(self) -> None:
         self.engine.step_tick()
         self._disk_refresh_ticks += 1
-        if self._disk_refresh_ticks >= 12 and not self.engine.demo:
+        if self._disk_refresh_ticks >= 12:
             self._disk_refresh_ticks = 0
             self.engine.refresh_from_disk()
         self._render_all()
@@ -437,15 +532,24 @@ class FrugalTextualApp(App[int]):
         e = self.engine
         left = Text()
         left.append(f"{e.version} • ", style="bold #22D3EE")
-        left.append(f"Target: {e.target_display} ", style="#22D3EE")
-        left.append(f"({e.sandbox_label})", style="#64748B")
+        if e.scope_status == "OK":
+            left.append(f"Target: {e.target_display} ", style="#22D3EE")
+            sb_style = "#22C55E" if e.sandbox_ok else ("#EF4444" if e.sandbox_ok is False else "#64748B")
+            left.append(f"({e.sandbox_detail})", style=sb_style)
+        else:
+            left.append(f"Target: {e.target_display} ", style="bold #EF4444")
+            left.append(f"[{e.scope_status} / HALTED]", style="bold #EF4444")
         self.query_one("#hdr-left", Static).update(left)
 
         cl = Text()
         iem_style = "bold #22C55E" if e.iem_ok else "bold #EF4444"
-        iem_lbl = f"SEALED ({e.iem_count}/{e.iem_count})" if e.iem_ok else "UNSEALED"
-        cb_style = "bold #EF4444" if e.circuit_open else "bold #22C55E"
-        cb_lbl = "OPEN (TRIPPED)" if e.circuit_open else "CLOSED (NOMINAL)"
+        iem_lbl = f"SEALED ({e.iem_intact}/{e.iem_total})" if e.iem_ok else f"ALERT ({e.iem_intact}/{e.iem_total})"
+        if e.circuit_state == "OPEN":
+            cb_style, cb_lbl = "bold #EF4444", "OPEN (TRIPPED)"
+        elif e.circuit_state == "HALF-OPEN":
+            cb_style, cb_lbl = "bold #F59E0B", "HALF-OPEN"
+        else:
+            cb_style, cb_lbl = "bold #22C55E", "CLOSED (NOMINAL)"
         cl.append("IEM: ", style="#94A3B8")
         cl.append(iem_lbl, style=iem_style)
         cl.append(" • CB: ", style="#64748B")
@@ -454,24 +558,29 @@ class FrugalTextualApp(App[int]):
         self.query_one("#hdr-center-left", Static).update(cl)
 
         cr = Text()
-        ratio = (e.current_rps / e.rps_cap) if e.rps_cap > 0 else 0.0
+        rps = e.measured_rps()
+        ratio = (rps / e.rps_cap) if e.rps_cap > 0 else 0.0
         bars = max(0, min(8, round(ratio * 8)))
         bar_str = ("|" * bars) + ("." * (8 - bars))
-        rate_style = "#EF4444" if ratio >= 0.9 else ("#F59E0B" if ratio >= 0.7 else "#22C55E")
+        rate_style = "#EF4444" if ratio >= 0.9 else ("#F59E0B" if ratio >= 0.7 else ("#22C55E" if rps > 0 else "#64748B"))
         cr.append("RATE: ", style="#94A3B8")
-        cr.append(f"{e.current_rps:.1f}/{e.rps_cap:.1f} RPS ", style=f"bold {rate_style}")
+        cr.append(f"{rps:.1f}/{e.rps_cap:.1f} RPS ", style=f"bold {rate_style}")
         cr.append(f"[{bar_str}]", style=rate_style)
         self.query_one("#hdr-center-right", Static).update(cr)
 
         right = Text()
+        hpct = e.health_pct()
+        hpct_str = f"{hpct}%" if hpct is not None else "--"
+        hpct_style = "#64748B" if hpct is None else ("bold #22C55E" if hpct >= 80 else ("bold #F59E0B" if hpct >= 50 else "bold #EF4444"))
+        is_busy = bool(e.active_tool_id or e.continuous_running or e.igm.running or self.ctx.phase != "idle")
         blink_on = (e.tick // 2) % 2 == 0
-        if e.circuit_open:
-            dot, state_lbl, st_style = ("●" if blink_on else "○"), "TRIPPED", "bold #EF4444"
-        elif e.running or self.ctx.phase != "idle":
-            dot, state_lbl, st_style = ("●" if blink_on else "○"), "RUNNING", "bold #22C55E"
+        if e.circuit_state == "OPEN" or e.scope_status != "OK":
+            dot, state_lbl, st_style = ("●" if blink_on else "○"), "HALTED", "bold #EF4444"
+        elif is_busy:
+            dot, state_lbl, st_style = ("●" if blink_on else "○"), "ACTIVE", "bold #22C55E"
         else:
-            dot, state_lbl, st_style = "●", "STANDBY", "bold #22D3EE"
-        right.append(f"HEALTH: {e.health_pct}% ", style="bold #22C55E" if e.health_pct >= 80 else "bold #EF4444")
+            dot, state_lbl, st_style = "●", "IDLE", "#64748B"
+        right.append(f"HEALTH: {hpct_str} ", style=hpct_style)
         right.append(f"{dot} {state_lbl}", style=st_style)
         right.append(f" • {time.strftime('%H:%M:%S')}", style="#94A3B8")
         self.query_one("#hdr-right", Static).update(right)
@@ -480,18 +589,18 @@ class FrugalTextualApp(App[int]):
         e = self.engine
         osc_widget = self.query_one("#oscilloscope-box", Static)
         avail_w = max(28, (osc_widget.size.width or 72) - 9)
-        wave_lines = render_dual_oscilloscope(e.latencies, e.secondary_wave, cols=avail_w, rows=4, y_max=3300.0)
+        lats = e.rolling_latencies()
+        wave_lines = render_latency_oscilloscope(lats, cols=avail_w, rows=4, threshold_ms=float(probe_loop.DEFAULT_MAX_LATENCY_MS))
 
-        active_swarms, total_swarms = e.active_swarm_count()
+        avg_ms = e.avg_latency_ms()
+        running_n, total_n = e.running_tool_count()
         sub = Text()
         sub.append("  AVG: ", style="#64748B")
-        sub.append(f"{e.avg_latency_ms()}ms", style="bold #FACC15")
+        sub.append(f"{avg_ms}ms" if avg_ms is not None else "--", style="bold #FACC15" if avg_ms is not None else "#64748B")
         sub.append(" | ", style="#334155")
-        sub.append(f"{e.probes_per_min} probes/min", style="bold #22D3EE")
+        sub.append(f"{e.probes_in_60s()} probes/60s", style="bold #22D3EE" if lats else "#64748B")
         sub.append(" | ", style="#334155")
-        sub.append(f"SWARMS ACTIVE: {active_swarms}/{total_swarms}", style="bold #22C55E")
-        if e.demo:
-            sub.append("  [DEMO SIM]", style="bold #F59E0B")
+        sub.append(f"EXECUTING: {running_n}/{total_n}", style="bold #22C55E" if running_n else "#64748B")
 
         osc_text = Text()
         for wl in wave_lines:
@@ -500,89 +609,111 @@ class FrugalTextualApp(App[int]):
         osc_text.append_text(sub)
         osc_widget.update(osc_text)
 
-        # Avatar & heartbeat counters
+        # Lifecycle-driven avatar & real counters
         av_widget = self.query_one("#avatar-box", Static)
-        face = AVATAR_FRAMES[(e.tick // 3) % len(AVATAR_FRAMES)] if (e.running or self.ctx.phase != "idle") else "(-_•)"
-        pulse = (e.tick // 2) % 2 == 0
-        tag_lbl = "[ SWARM ACTIVE ]" if (e.running or self.ctx.phase != "idle") else "[ SWARM STANDBY ]"
-        tag_style = ("bold #000000 on #22C55E" if pulse else "bold #22C55E") if (e.running or self.ctx.phase != "idle") else "bold #22D3EE"
-        subtitle = (
-            f"Orchestrating {len(e.swarm_tools)} concurrent cyber tools"
-            if e.demo
-            else (self.ctx.phase_subtitle or f"Standing by · {len(e.arsenal_items)} arsenal items")
-        )
+        is_active = bool(e.active_tool_id or e.continuous_running or e.igm.running or self.ctx.phase != "idle")
+        face = AVATAR_ACTIVE_FRAMES[(e.tick // 3) % len(AVATAR_ACTIVE_FRAMES)] if is_active else "(-_•)"
+        tag_lbl, phrase = e.lifecycle_phrase()
+        if "OPEN" in tag_lbl or "UNCONFIG" in tag_lbl or "OUT OF SCOPE" in tag_lbl:
+            tag_style = "bold #EF4444"
+        elif is_active:
+            tag_style = "bold #000000 on #22C55E" if (e.tick // 2) % 2 == 0 else "bold #22C55E"
+        else:
+            tag_style = "bold #64748B"
+
         av = Text()
-        av.append(f"  {face}  ", style="bold #22D3EE")
+        av.append(f"  {face}  ", style="bold #22D3EE" if is_active else "#64748B")
         av.append(tag_lbl, style=tag_style)
         av.append("\n")
-        av.append(f"  {fit_text(subtitle, max(24, (av_widget.size.width or 38) - 4), pad=False)}\n", style="#94A3B8")
+        av.append(f"  {fit_text(phrase, max(24, (av_widget.size.width or 38) - 4), pad=False)}\n", style="#CBD5E1" if is_active else "#64748B")
         av.append("  ────────────────────────────────\n", style="#1E293B")
         av.append("  SWEEPS: ", style="#64748B")
-        av.append(f"#{e.sweeps}", style="bold #FACC15")
+        av.append(f"#{e.sweeps}", style="bold #FACC15" if e.sweeps else "#64748B")
         av.append(" | PROBES: ", style="#64748B")
-        av.append(f"{e.probes_total}", style="bold #22D3EE")
+        av.append(f"{e.probes_total}", style="bold #22D3EE" if e.probes_total else "#64748B")
         av.append(" | PASS: ", style="#64748B")
-        av.append(f"{e.probes_pass}\n", style="bold #22C55E")
+        av.append(f"{e.probes_pass}\n", style="bold #22C55E" if e.probes_pass else "#64748B")
         av.append("  ERR: ", style="#64748B")
         av.append(f"{e.probes_err}", style="bold #EF4444" if e.probes_err else "#64748B")
         av.append(" | INCIDENTS: ", style="#64748B")
-        av.append(f"{len(e.incidents)}", style="bold #F59E0B")
-        av.append(" | MODE: ", style="#64748B")
-        av.append("DEMO" if e.demo else "LIVE", style="bold #F59E0B" if e.demo else "bold #22C55E")
+        av.append(f"{len(e.incidents)}", style="bold #F59E0B" if e.incidents else "#64748B")
+        av.append(" | ERRORS: ", style="#64748B")
+        av.append(f"{len(e.error_details)}", style="bold #EF4444" if e.error_details else "#64748B")
         av_widget.update(av)
 
-        # Swarm Tool Status Matrix (5 rows)
+        # Dynamic Swarm Tool Status Matrix from arsenal/registry.py (no fake percentages)
         mat_widget = self.query_one("#swarm-matrix", Static)
         mat = Text()
-        for idx, tool in enumerate(e.swarm_tools[:5]):
-            icon = tool.icon()
-            if tool.status == "complete":
-                icon_style, bar_style = "bold #22C55E", "#22C55E"
-            elif tool.status == "active":
-                icon_style, bar_style = "bold #22D3EE", "#22D3EE"
-            elif tool.status == "running":
-                icon_style, bar_style = "bold #F59E0B", "#F59E0B"
-            else:
-                icon_style, bar_style = "#475569", "#334155"
-
-            mat.append(f"[{icon}] ", style=icon_style)
-            mat.append(f"{fit_text(tool.tool_id, 22)} ", style="bold #E2E8F0" if tool.status != "pending" else "#64748B")
-            bar = tool.progress_bar(16)
-            filled_n = bar.count("|")
-            mat.append("[", style="#334155")
-            if filled_n:
-                mat.append("|" * filled_n, style=bar_style)
-            if filled_n < len(bar):
-                mat.append("." * (len(bar) - filled_n), style="#334155")
-            mat.append("] ", style="#334155")
-
-            if tool.status == "pending":
-                mat.append("PENDING NEXT CYCLE", style="#64748B")
-            else:
-                mat.append(f"{tool.progress:>3}% ", style="bold #F8FAFC")
-                mat.append(f"- {tool.detail}", style="#94A3B8" if tool.status != "complete" else "#22C55E")
-            if idx < min(len(e.swarm_tools), 5) - 1:
-                mat.append("\n")
+        tools: list[SwarmToolState] = list(e.tool_states.values())
+        if not tools:
+            mat.append("No arsenal items registered in arsenal/live/.", style="#64748B")
+        else:
+            spin = SPINNER_FRAMES[e.tick % len(SPINNER_FRAMES)]
+            indet_bar, p_start, p_end = render_indeterminate_bar(e.tick, width=16)
+            for idx, tool in enumerate(tools):
+                if tool.status == "EXECUTING":
+                    mat.append(f"[{spin}] ", style="bold #22D3EE")
+                    mat.append(f"{fit_text(tool.tool_id, 28)} ", style="bold #FFFFFF")
+                    mat.append("[", style="#334155")
+                    if p_start > 0:
+                        mat.append(indet_bar[:p_start], style="#334155")
+                    mat.append(indet_bar[p_start:p_end], style="bold #22D3EE")
+                    if p_end < len(indet_bar):
+                        mat.append(indet_bar[p_end:], style="#334155")
+                    mat.append("] ", style="#334155")
+                    mat.append("EXECUTING ", style="bold #22D3EE")
+                    detail = tool.step_label or tool.target_endpoint
+                    if detail:
+                        mat.append(f"- {detail}", style="#94A3B8")
+                elif tool.status == "COMPLETE":
+                    mat.append("[✔] ", style="bold #22C55E")
+                    mat.append(f"{fit_text(tool.tool_id, 28)} ", style="bold #E2E8F0")
+                    mat.append("[", style="#334155")
+                    mat.append("||||||||||||||||", style="#22C55E")
+                    mat.append("] ", style="#334155")
+                    mat.append("COMPLETE  ", style="bold #22C55E")
+                    parts = []
+                    if tool.elapsed_ms is not None:
+                        parts.append(f"{tool.elapsed_ms}ms")
+                    parts.append(f"{tool.findings_count} finding(s)")
+                    if tool.target_endpoint:
+                        parts.append(tool.target_endpoint)
+                    mat.append("- " + " · ".join(parts), style="#94A3B8")
+                elif tool.status == "ERROR":
+                    mat.append("[✖] ", style="bold #EF4444")
+                    mat.append(f"{fit_text(tool.tool_id, 28)} ", style="bold #EF4444")
+                    mat.append("[", style="#334155")
+                    mat.append("XXXXXXXXXXXXXXXX", style="#EF4444")
+                    mat.append("] ", style="#334155")
+                    mat.append("ERROR     ", style="bold #EF4444")
+                    mat.append(f"- {tool.error_summary or 'execution failed'}", style="#EF4444")
+                else:
+                    mat.append("[◌] ", style="#475569")
+                    mat.append(f"{fit_text(tool.tool_id, 28)} ", style="#64748B")
+                    mat.append("[................] ", style="#334155")
+                    mat.append("PENDING   ", style="#64748B")
+                    mat.append(f"- {tool.kind} ({tool.source} v{tool.version})", style="#475569")
+                if idx < len(tools) - 1:
+                    mat.append("\n")
         mat_widget.update(mat)
 
     def _render_incidents_pane(self) -> None:
         e = self.engine
         c = e.severity_counts()
         badges = Text()
-        badges.append(f"[CRIT: {c['critical']}]", style="bold #EF4444 on #000000")
+        badges.append(f"[CRIT: {c['critical']}]", style="bold #EF4444" if c["critical"] else "#475569")
         badges.append("  ")
-        badges.append(f"[HIGH: {c['high']}]", style="bold #F97316")
+        badges.append(f"[HIGH: {c['high']}]", style="bold #F97316" if c["high"] else "#475569")
         badges.append("  ")
-        badges.append(f"[MED: {c['medium']}]", style="bold #F59E0B")
+        badges.append(f"[MED: {c['medium']}]", style="bold #F59E0B" if c["medium"] else "#475569")
         badges.append("  ")
-        badges.append(f"[LOW: {c['low']}]", style="bold #22D3EE")
+        badges.append(f"[LOW: {c['low']}]", style="bold #22D3EE" if c["low"] else "#475569")
         badges.append("  ")
-        badges.append(f"[OPEN: {c['open']}]", style="#94A3B8")
+        badges.append(f"[OPEN: {c['open']}]", style="#CBD5E1" if c["open"] else "#475569")
         badges.append("  ")
-        badges.append(f"[MITIGATED: {c['mitigated']}]", style="bold #15803D")
+        badges.append(f"[MITIGATED: {c['mitigated']}]", style="bold #15803D" if c["mitigated"] else "#475569")
         self.query_one("#incident-badges", Static).update(badges)
 
-        # Rebuild ListView only when incident rows actually change (preserves selection & scroll)
         sig = [
             (
                 str(inc.get("incident_id", "")),
@@ -597,8 +728,9 @@ class FrugalTextualApp(App[int]):
             prev_idx = lv.index or 0
             lv.clear()
             if not e.incidents:
-                empty_txt = Text("  No deduplicated incidents yet — press `o` to probe or `d` for demo mode.", style="#64748B")
-                lv.append(IncidentItem({"info": "No incidents recorded yet."}, empty_txt))
+                empty_txt = Text("  0 incidents recorded — press 'o' to run a live probe pass.", style="#64748B")
+                lv.append(IncidentItem({}, empty_txt))
+                self._selected_incident = None
             else:
                 for inc in e.incidents:
                     sev = str(inc.get("severity", "info")).lower()
@@ -606,42 +738,41 @@ class FrugalTextualApp(App[int]):
                     sev_style = SEVERITY_COLORS.get(sev, "#94A3B8")
                     iid = str(inc.get("incident_id", "INC-?"))
                     title = str(inc.get("title", ""))
-                    badge_state = str(inc.get("badge_state") or inc.get("status", "OPEN")).upper()
+                    status = str(inc.get("status", "open")).upper()
+                    occ = int(inc.get("occurrence_count", 1))
+                    tool = str(inc.get("tool_id", ""))
+                    loc = str(inc.get("location") or inc.get("target") or "")
                     row = Text()
                     row.append(f"[{sev_short}] ", style=sev_style)
                     row.append(f"{iid} ", style="bold #CBD5E1")
                     row.append("• ", style="#475569")
                     row.append(f"{title} ", style="#E2E8F0")
-                    st_color = (
-                        "#EF4444"
-                        if "EXPLOIT" in badge_state or sev == "critical"
-                        else ("#15803D" if "MITIGAT" in badge_state else "#F59E0B")
-                    )
-                    row.append(f"[{badge_state}]", style=f"bold {st_color}")
+                    if tool or loc:
+                        row.append(f"({tool} @ {loc}) ", style="#64748B")
+                    st_color = "#15803D" if status == "MITIGATED" else ("#EF4444" if sev == "critical" else "#F59E0B")
+                    row.append(f"[{status} x{occ}]", style=f"bold {st_color}")
                     lv.append(IncidentItem(inc, row))
-            if lv.children:
-                lv.index = min(prev_idx, len(lv.children) - 1)
+                clamped = min(prev_idx, len(e.incidents) - 1)
+                lv.index = clamped
+                self._selected_incident = e.incidents[clamped]
             self._last_incident_sig = sig
 
-        # Pulsing action footer
-        pulse_color = "#22D3EE" if (e.tick // 2) % 2 == 0 else "#F59E0B"
-        foot = Text(e.footer_note, style=f"bold {pulse_color}")
-        self.query_one("#incident-footer", Static).update(foot)
+        self.query_one("#incident-footer", Static).update(format_incident_footer(self._selected_incident))
 
     def _render_arsenal_pane(self) -> None:
         e = self.engine
         body = Text()
 
-        # Active Pipeline Header
-        stage_labels = ["1:AST", "2:Scope", "3:Sandbox", "4:Scenario Harness"]
+        # Real 4-Gate Pipeline Header
+        stage_labels = ["1:Policy/AST", "2:Scope", "3:Sandbox", "4:Signal"]
         for idx, lbl in enumerate(stage_labels):
             gate = e.igm.gates[idx] if idx < len(e.igm.gates) else None
-            st = gate.status if gate else "pending"
-            if st == "passed":
+            st = gate.status if gate else "PENDING"
+            if st == "PASSED":
                 color = "bold #22C55E"
-            elif st == "evaluating":
+            elif st == "RUNNING":
                 color = "bold #FACC15"
-            elif st == "failed":
+            elif st == "FAILED":
                 color = "bold #EF4444"
             else:
                 color = "#64748B"
@@ -650,61 +781,74 @@ class FrugalTextualApp(App[int]):
                 body.append(" ", style="#334155")
         body.append("\n")
 
-        # Arsenal Tool Status indicators
-        if e.demo:
-            arsenal_rows = [
-                ("repo-secret-and-sast-sweep (def)", "ACTIVE", "#22C55E"),
-                ("web-auth-surface-low-and-slow", "EXECUTING (v1.2 upgraded)", "#FACC15"),
-                ("http_endpoint_enum", "SCANNING", "#22D3EE"),
-                ("ssrf-probe-chain-v2", "LOADED", "#94A3B8"),
-            ]
+        # Real Arsenal Registry list
+        if not e.arsenal_items:
+            body.append("[ARS] No arsenal items loaded\n", style="#64748B")
         else:
-            arsenal_rows = []
-            for item in e.arsenal_items[:4]:
+            for item in e.arsenal_items:
                 aid = item["id"]
-                src = "live" if item.get("source") == "live" else "def"
-                if self.ctx.active_arsenal_id == aid:
-                    arsenal_rows.append((f"{aid} ({src})", "EXECUTING", "#FACC15"))
-                elif src == "live":
-                    arsenal_rows.append((f"{aid} ({src})", "ACTIVE (upgraded)", "#22C55E"))
+                src = str(item.get("source") or "default")
+                ver = str(item.get("version") or "1.0.0")
+                tst = e.tool_states.get(aid)
+                run_st = tst.status if tst else "PENDING"
+                if run_st == "EXECUTING":
+                    st_hex = "#FACC15"
+                elif run_st == "COMPLETE":
+                    st_hex = "#22C55E"
+                elif run_st == "ERROR":
+                    st_hex = "#EF4444"
                 else:
-                    arsenal_rows.append((f"{aid} ({src})", "LOADED", "#22D3EE"))
-            if not arsenal_rows:
-                arsenal_rows.append(("arsenal/default", "EMPTY", "#64748B"))
+                    st_hex = "#64748B"
+                src_badge = "upgraded" if src == "upgraded" else "def"
+                body.append("[ARS] ", style="bold #22D3EE")
+                body.append(f"{aid} ", style="#CBD5E1")
+                body.append(f"({src_badge} v{ver}) ", style="#22C55E" if src == "upgraded" else "#64748B")
+                body.append("-> ", style="#475569")
+                body.append(f"{run_st}\n", style=f"bold {st_hex}")
 
-        for name, st_lbl, st_hex in arsenal_rows:
-            body.append("[ARS] ", style="bold #22D3EE")
-            body.append(f"{name} ", style="#CBD5E1")
-            body.append("-> ", style="#475569")
-            body.append(f"{st_lbl}\n", style=f"bold {st_hex}")
-
-        # Self-Improvement Loop (IGM) section
+        # Real Self-Improvement Loop (IGM) section
         body.append("--- [ SELF-IMPROVEMENT LOOP (IGM) ] ---\n", style="bold #F59E0B")
-        req_lbl = e.igm.request_id or "NONE (IDLE)"
-        body.append("[UPG] ", style="bold #FACC15")
-        body.append(f"GENERATING: {req_lbl}\n", style="bold #FACC15" if e.igm.request_id else "#64748B")
+        if e.igm.request_id:
+            body.append("[UPG] ", style="bold #FACC15")
+            body.append(f"{e.igm.request_id}", style="bold #FACC15")
+            if e.igm.friction_type:
+                body.append(f" [{e.igm.friction_type} -> {e.igm.target_arsenal_id}]", style="#94A3B8")
+            body.append("\n")
+        else:
+            body.append("[UPG] No pending upgrade request\n", style="#64748B")
 
         for idx, g in enumerate(e.igm.gates):
             branch = "└─" if idx == len(e.igm.gates) - 1 else "├─"
             body.append(f"{branch} Gate {g.gate_no}: {g.name} ", style="#CBD5E1")
-            if g.status == "passed":
+            if g.status == "PASSED":
                 body.append("[✔ PASSED] ", style="bold #22C55E")
-            elif g.status == "evaluating":
-                body.append("[▶ EVALUATING...] ", style="bold #FACC15")
-            elif g.status == "failed":
+            elif g.status == "RUNNING":
+                body.append("[▶ RUNNING...] ", style="bold #FACC15")
+            elif g.status == "FAILED":
                 body.append("[✖ FAILED] ", style="bold #EF4444")
             else:
                 body.append("[· PENDING] ", style="#64748B")
             body.append(f"{g.detail}\n", style="#94A3B8")
 
-        pulse_on = (e.tick // 2) % 2 == 0
-        if "PASSED" in e.igm.banner or "READY" in e.igm.banner:
-            b_style = "bold #000000 on #22C55E" if pulse_on else "bold #22C55E"
-        elif e.igm.active or "PROGRESS" in e.igm.banner or "SYNTHESIZ" in e.igm.banner:
-            b_style = "bold #000000 on #F59E0B" if pulse_on else "bold #FACC15"
+        if e.igm.running:
+            b_style = "bold #000000 on #F59E0B" if (e.tick // 2) % 2 == 0 else "bold #FACC15"
+        elif e.igm.verdict_status == "approved_for_human_review":
+            b_style = "bold #22C55E"
+        elif e.igm.verdict_status == "rejected":
+            b_style = "bold #EF4444"
         else:
             b_style = "#64748B"
-        body.append(f" {e.igm.banner} ", style=b_style)
+        body.append(f"{e.igm.banner}\n", style=b_style)
+
+        # Real Deploy Actor & Orchestrator status
+        if e.last_deploy:
+            did = e.last_deploy.get("deploy_id", "?")
+            vid = e.last_deploy.get("verdict_id", "?")
+            dat = str(e.last_deploy.get("deployed_at", ""))[:19]
+            body.append(f"[DEP] Last deploy: {did} ({vid} @ {dat})\n", style="#22D3EE")
+        else:
+            body.append("[DEP] No deployments recorded\n", style="#475569")
+        body.append(f"[ORC] Jobs: {e.orch_jobs_summary}", style="#64748B")
 
         self.query_one("#arsenal-body", Static).update(body)
 
@@ -740,8 +884,32 @@ class FrugalTextualApp(App[int]):
         if event.input.id == "cmd-input":
             self._update_autocomplete(event.value)
 
+    def on_list_view_highlighted(self, event: ListView.Highlighted) -> None:
+        item = event.item
+        if isinstance(item, IncidentItem) and item.incident.get("incident_id"):
+            self._selected_incident = item.incident
+        else:
+            self._selected_incident = None
+        self.query_one("#incident-footer", Static).update(format_incident_footer(self._selected_incident))
+
+    def on_list_view_selected(self, event: ListView.Selected) -> None:
+        item = event.item
+        if isinstance(item, IncidentItem) and item.incident.get("incident_id"):
+            iid = str(item.incident.get("incident_id", "Incident"))
+            self.push_screen(DetailModal(f"Incident {iid}", json.dumps(item.incident, indent=2).splitlines()))
+
+    def _open_errors_modal(self) -> None:
+        if not self.engine.error_details:
+            self.push_screen(DetailModal("Runtime Errors & Tracebacks", ["No runtime errors captured in this session."]))
+            return
+        lines: list[str] = []
+        for err in reversed(list(self.engine.error_details.values())):
+            lines.append(f"=== {err['id']} [{err['timestamp']}] [{err['tag']}] ===")
+            lines.append(err["detail"])
+            lines.append("")
+        self.push_screen(DetailModal(f"Captured Errors ({len(self.engine.error_details)})", lines))
+
     def on_key(self, event: events.Key) -> None:
-        # Ignore global hotkeys while a modal is open
         if isinstance(self.screen, DetailModal):
             return
 
@@ -749,7 +917,6 @@ class FrugalTextualApp(App[int]):
         if self._input_is_focused():
             return
 
-        # Global hotkeys when command input is not focused
         if event.key == "slash" or event.character == "/":
             event.prevent_default()
             event.stop()
@@ -770,29 +937,16 @@ class FrugalTextualApp(App[int]):
             event.prevent_default()
             if self.engine.upgrade_requests:
                 req_id = self.engine.upgrade_requests[0]["request_id"]
-                self._dispatch_command(f"/upgrades eval {req_id} --deterministic")
-            elif self.engine.demo:
-                self.engine._advance_demo_igm()
-                self._render_all()
-                self._flush_event_log()
+                self._dispatch_command(f"/upgrades eval {req_id}")
             else:
-                self.engine.emit("ℹ", "IGM", "No pending UPGRADE_REQUEST-* files. Run a probe or press `d` for demo.", "amber")
+                self.engine.emit("ℹ", "IGM", "No pending UPGRADE_REQUEST-* files in candidates/.", "dim")
                 self._flush_event_log()
-        elif event.character == "d":
+        elif event.character == "e":
             event.prevent_default()
-            on = self.engine.toggle_demo()
-            self.engine.emit("⚡", "MODE", f"Demo telemetry simulation {'ENABLED' if on else 'DISABLED'}.", "amber" if on else "cyan")
-            self._render_all()
-            self._flush_event_log()
+            self._open_errors_modal()
         elif event.character == "q":
             event.prevent_default()
             self.exit(0)
-
-    def on_list_view_selected(self, event: ListView.Selected) -> None:
-        item = event.item
-        if isinstance(item, IncidentItem):
-            iid = str(item.incident.get("incident_id", "Incident"))
-            self.push_screen(DetailModal(f"Incident {iid}", json.dumps(item.incident, indent=2).splitlines()))
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         if event.input.id != "cmd-input":
@@ -809,41 +963,60 @@ class FrugalTextualApp(App[int]):
         if low in ("/quit", "/exit", "quit", "exit"):
             self.exit(0)
             return
-        if low.startswith("/demo"):
-            parts = low.split()
-            val: bool | None = None
-            if len(parts) > 1 and parts[1] in ("on", "true", "1"):
-                val = True
-            elif len(parts) > 1 and parts[1] in ("off", "false", "0"):
-                val = False
-            on = self.engine.toggle_demo(val)
-            self.engine.emit("⚡", "MODE", f"Demo telemetry simulation {'ENABLED' if on else 'DISABLED'}.", "amber" if on else "cyan")
-            self._render_all()
-            self._flush_event_log()
+        if low == "/errors":
+            self._open_errors_modal()
             return
         self._run_slash_worker(raw)
 
     @work(thread=True)
     def _run_slash_worker(self, raw: str) -> None:
         if not self._op_lock.acquire(blocking=False):
-            self.engine.emit("ℹ", "BUSY", f"Operation already in flight; ignored `{raw}`.", "amber")
-            self.call_from_thread(self._flush_event_log)
+            self.engine.push_log("ℹ", "BUSY", f"Operation already in flight; ignored `{raw}`.", "amber")
             return
         try:
-            self.engine.emit("▶", "CMD", raw, "cyan")
-            self.call_from_thread(self._flush_event_log)
-            res: CommandResult = execute_slash_command(raw, self.ctx)
+            self.engine.push_log("▶", "CMD", raw, "cyan")
+            samples_before = len(self.engine.latency_samples)
+            buf = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(buf):
+                    res: CommandResult = execute_slash_command(raw, self.ctx)
+            except Exception:
+                tb = traceback.format_exc()
+                self.engine.push_log("✖", "EXCEPTION", tb.splitlines()[-1], "red", full_error=tb)
+                res = CommandResult(False, f"Exception executing {raw}: {tb.splitlines()[-1]}")
+
+            for extra_line in buf.getvalue().splitlines()[:6]:
+                if extra_line.strip():
+                    self.engine.push_log("ℹ", "OUT", extra_line.strip(), "dim")
+
+            # Only fall back to ctx.latencies if a custom executor didn't emit on_telemetry AND latency > 0
+            if raw.strip().lower().startswith("/probe once") and self.ctx.latencies:
+                last_ms = int(self.ctx.latencies[-1])
+                if last_ms > 0 and len(self.engine.latency_samples) == samples_before:
+                    self.engine.push_telemetry({
+                        "kind": "health",
+                        "item_id": "probe",
+                        "latency_ms": last_ms,
+                        "status_code": 200 if res.ok else 0,
+                        "url": self.engine.target_display,
+                    })
+
             self.ctx.phase = "idle"
             self.ctx.active_arsenal_id = None
             self.ctx.active_step_label = ""
+            self.engine.igm.running = False
             self.engine.refresh_from_disk()
             self.call_from_thread(self._apply_command_result, res)
         finally:
             self._op_lock.release()
 
     def _apply_command_result(self, res: CommandResult) -> None:
+        self.engine.drain_queue()
         if res.summary:
-            self.engine.emit("✔" if res.ok else "✖", "RESULT", res.summary, "green" if res.ok else "red")
+            if res.ok:
+                self.engine.emit("✔", "RESULT", res.summary, "green")
+            else:
+                self.engine.record_error("RESULT", res.summary, res.summary)
         self._render_all()
         self._flush_event_log()
         if res.should_quit:
@@ -853,12 +1026,12 @@ class FrugalTextualApp(App[int]):
             self.push_screen(DetailModal(res.modal_title, res.modal_lines))
 
 
-def run_textual_tui(ctx: TuiContext | None = None, *, demo: bool = False) -> int:
-    """Launch the Textual high-density TUI. Falls back to REPL when non-TTY."""
+def run_textual_tui(ctx: TuiContext | None = None) -> int:
+    """Launch the live Textual high-density TUI. Falls back to REPL when non-TTY."""
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         from ..repl.session import run_session
 
         return run_session()
-    app = FrugalTextualApp(ctx=ctx, demo=demo)
+    app = FrugalTextualApp(ctx=ctx)
     rc = app.run()
     return int(rc) if isinstance(rc, int) else 0
