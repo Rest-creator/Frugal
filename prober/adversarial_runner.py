@@ -1,0 +1,310 @@
+"""Multi-Angle Adversarial Probe Executor & Friction Detector (Frugal V1).
+
+Executes active `arsenal/live/` items (`profile`, `probe`, or `chain`) against
+an authorized target inside Frugal's hardened sandbox, persists verified
+exposures into `reporter/incident_ledger.py`, reconciles mitigated findings,
+and emits deduplicated `candidates/UPGRADE_REQUEST-<hash>.json` records on
+actionable friction or unexplored surfaces.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Callable
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import config  # noqa: E402
+import scope  # noqa: E402
+from arsenal import registry as arsenal_registry  # noqa: E402
+from reporter import incident_ledger  # noqa: E402
+from sandbox.runner import run_python_in_sandbox  # noqa: E402
+
+VALID_FRICTION_TYPES = (
+    "rate_limited",
+    "waf_blocked",
+    "auth_barrier",
+    "unexplored_surface",
+    "inconclusive_signal",
+)
+
+
+def utc_now_iso() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _is_network_target(target: str) -> bool:
+    return target.startswith(("http://", "https://")) or not Path(target).expanduser().exists()
+
+
+def _clamp_angle_to_scope(angle: dict, policy: dict | None) -> dict:
+    clamped = dict(angle or {})
+    if not policy:
+        return clamped
+    p_rps = float(policy.get("max_rps", scope.DEFAULT_MAX_RPS))
+    p_conc = int(policy.get("max_concurrency", scope.DEFAULT_MAX_CONCURRENCY))
+    p_dur = int(policy.get("max_duration_s", scope.DEFAULT_MAX_DURATION_S))
+    clamped["max_rps"] = min(float(clamped.get("max_rps", p_rps)), p_rps)
+    clamped["concurrency"] = min(int(clamped.get("concurrency", p_conc)), p_conc)
+    clamped["max_duration_s"] = min(int(clamped.get("max_duration_s", p_dur)), p_dur)
+    return clamped
+
+
+def emit_upgrade_request(
+    *,
+    target: str,
+    arsenal_item_id: str,
+    friction_type: str,
+    evidence_summary: str,
+    suggested_upgrade_kind: str = "tool_profile",
+    candidates_dir: Path = config.CANDIDATES_DIR,
+) -> tuple[dict, Path, str]:
+    """Emit a deduplicated `candidates/UPGRADE_REQUEST-<hash>.json` record."""
+    ftype = friction_type if friction_type in VALID_FRICTION_TYPES else "inconclusive_signal"
+    key = f"{target}|{arsenal_item_id}|{ftype}|{suggested_upgrade_kind}".encode("utf-8")
+    req_id = f"UPGRADE_REQUEST-{hashlib.sha256(key).hexdigest()[:12]}"
+    out_path = candidates_dir / f"{req_id}.json"
+
+    if out_path.exists():
+        try:
+            return json.loads(out_path.read_text()), out_path, "already_open"
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    record = {
+        "request_id": req_id,
+        "target": target,
+        "arsenal_item_id": arsenal_item_id,
+        "friction_type": ftype,
+        "evidence_summary": evidence_summary[:500],
+        "suggested_upgrade_kind": suggested_upgrade_kind,
+        "observed_at": utc_now_iso(),
+        "status": "open",
+    }
+    candidates_dir.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(record, indent=2) + "\n")
+    return record, out_path, "emitted"
+
+
+def _parse_alert_lines(stdout: str, tool_id: str, target: str, angle: dict) -> list[dict]:
+    findings: list[dict] = []
+    for line in stdout.splitlines():
+        if "ALERT:" not in line:
+            continue
+        cleaned = line.split("ALERT:", 1)[1].strip()
+        vuln_class = cleaned.split("]", 1)[0].lstrip("[").strip() if cleaned.startswith("[") and "]" in cleaned else tool_id
+        sev = "high" if any(k in cleaned.lower() for k in ("critical", "cors", "secret", "key", "token")) else "medium"
+        findings.append({
+            "vuln_class": vuln_class,
+            "title": cleaned[:160],
+            "severity": sev,
+            "location": target,
+            "tool_id": tool_id,
+            "angle": angle,
+            "evidence": {"snippet": cleaned[:500], "artifact": None},
+            "remediation": "",
+        })
+    return findings
+
+
+def _default_probe_executor(
+    item: dict, target: str, angle: dict, *, scope_policy: dict | None, scope_path: Path
+) -> dict:
+    script_path = Path(item["path"]).resolve()
+    timeout_s = int(angle.get("max_duration_s", 60)) + 10
+    with tempfile.TemporaryDirectory(prefix="frugal-probe-") as tmp:
+        tmp_dir = Path(tmp)
+        prof_file, out_dir = tmp_dir / "profile.json", tmp_dir / "out"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        prof_file.write_text(json.dumps({"angle": angle}, indent=2))
+        res = run_python_in_sandbox(
+            script_path=script_path,
+            args=["--target", target, "--profile", "/sandbox/profile.json", "--out", "/sandbox/out/events.jsonl"],
+            mounts=[(prof_file, "/sandbox/profile.json", True), (out_dir, "/sandbox/out", False)],
+            timeout_s=timeout_s,
+            network_target=target if _is_network_target(target) else None,
+            scope_policy=scope_policy,
+            scope_path=scope_path,
+        )
+        events: list[dict] = []
+        out_file = out_dir / "events.jsonl"
+        if out_file.exists():
+            for ln in out_file.read_text().splitlines():
+                if ln.strip():
+                    try:
+                        events.append(json.loads(ln))
+                    except json.JSONDecodeError:
+                        continue
+        return {
+            "ok": res.ok and res.returncode == 0,
+            "error": res.error or (res.stderr.strip() if res.returncode != 0 else None),
+            "events": events,
+            "tool_ids": [item["id"]],
+        }
+
+
+def _default_profile_executor(
+    item: dict, target: str, angle: dict, *, scope_policy: dict | None, scope_path: Path
+) -> dict:
+    if str(ROOT / "tools") not in sys.path:
+        sys.path.insert(0, str(ROOT / "tools"))
+    import registry as tools_registry  # noqa: E402
+
+    data = item.get("data", {})
+    tool_ids = [t for t in ([data.get("tool_id")] + list(data.get("secondary_tools") or [])) if t]
+    events, errors, timeout_s = [], [], int(angle.get("max_duration_s", 60))
+
+    for tid in tool_ids:
+        tool = tools_registry.get_tool(tid)
+        if tool is None:
+            errors.append(f"Unknown tool_id '{tid}' in profile '{item['id']}'")
+            continue
+        exe_path, _kind = tool.resolve_executable_for_target(target, ROOT)
+        try:
+            proc = subprocess.run([sys.executable, str(exe_path), target], cwd=str(ROOT), capture_output=True, text=True, timeout=timeout_s)
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            errors.append(f"{tid}: {exc}")
+            events.append({"type": "friction", "friction_type": "inconclusive_signal", "evidence_summary": f"{tid}: {exc}", "suggested_upgrade_kind": "tool_profile"})
+            continue
+        if proc.returncode != 0:
+            err_msg = (proc.stderr or proc.stdout).strip()[:300]
+            errors.append(f"{tid} exited {proc.returncode}: {err_msg}")
+            ftype = "rate_limited" if "429" in err_msg else ("waf_blocked" if "403" in err_msg else ("auth_barrier" if "401" in err_msg else "inconclusive_signal"))
+            events.append({"type": "friction", "friction_type": ftype, "evidence_summary": f"{tid} on {target}: {err_msg}", "suggested_upgrade_kind": "tool_profile"})
+            continue
+        events.extend({"type": "finding", **f} for f in _parse_alert_lines(proc.stdout, tid, target, angle))
+
+    return {"ok": not errors, "error": "; ".join(errors) if errors else None, "events": events, "tool_ids": tool_ids}
+
+
+def execute_arsenal_item(
+    item_id: str,
+    target: str,
+    *,
+    angle_overrides: dict | None = None,
+    scope_policy: dict | None = None,
+    scope_path: Path = config.SCOPE_FILE,
+    default_dir: Path = config.ARSENAL_DEFAULT_DIR,
+    live_dir: Path = config.ARSENAL_LIVE_DIR,
+    ledger_path: Path = config.INCIDENTS_LEDGER_FILE,
+    candidates_dir: Path = config.CANDIDATES_DIR,
+    probe_executor: Callable | None = None,
+    profile_executor: Callable | None = None,
+    on_event: Callable[[str], None] | None = None,
+    on_step: Callable[[str, str], None] | None = None,
+    reconcile: bool = True,
+) -> dict:
+    """Execute one arsenal profile, probe, or chain with scope, ledger, and friction handling."""
+    active_policy = scope_policy if scope_policy is not None else scope.load_scope(scope_path)
+    if _is_network_target(target):
+        allowed, reason = scope.validate_target(target, policy=active_policy, scope_path=scope_path)
+        if not allowed:
+            return {
+                "ok": False, "blocked": True, "error": f"SCOPE BLOCKED: {reason}",
+                "item_id": item_id, "target": target,
+                "incidents": {"created": [], "updated": [], "reopened": [], "total_incidents": 0},
+                "mitigated": [], "upgrade_requests": [], "health_events": [], "surfaces": [],
+            }
+
+    item = arsenal_registry.get_arsenal_item(item_id, default_dir=default_dir, live_dir=live_dir)
+    if item is None:
+        return {"ok": False, "blocked": False, "error": f"Arsenal item not found: {item_id}", "item_id": item_id, "target": target}
+
+    p_exec, f_exec = probe_executor or _default_probe_executor, profile_executor or _default_profile_executor
+    all_events, discovered_surfaces, step_errors = [], [], []
+    executed_tools: set[str] = set()
+
+    def _run_single(sub_item: dict, sub_target: str, base_angle: dict, step_label: str = "") -> list[dict]:
+        merged = {**base_angle, **(angle_overrides or {})}
+        clamped = _clamp_angle_to_scope(merged, active_policy)
+        angle_lbl = str(clamped.get("angle_name") or clamped.get("name") or "default")
+        if on_step:
+            on_step(item["id"], step_label or sub_item["id"])
+        if on_event:
+            on_event(f"▶ Firing {sub_item['id']} -> {sub_target} (angle: {angle_lbl})")
+        t0 = time.monotonic()
+        fn = p_exec if sub_item["kind"] == "probe" else f_exec
+        res = fn(sub_item, sub_target, clamped, scope_policy=active_policy, scope_path=scope_path)
+        elapsed_s = time.monotonic() - t0
+        executed_tools.update(res.get("tool_ids") or [sub_item["id"]])
+        evs = list(res.get("events") or [])
+        n_find = sum(1 for e in evs if e.get("type") == "finding")
+        if not res.get("ok") and res.get("error"):
+            step_errors.append(str(res["error"]))
+            if on_event:
+                on_event(f"✖ {sub_item['id']} error ({elapsed_s:.1f}s): {str(res['error'])[:120]}")
+        elif on_event:
+            on_event(f"✓ {sub_item['id']} done ({elapsed_s:.1f}s) · {n_find} finding(s)")
+        return evs
+
+    if item["kind"] == "chain":
+        chain_data = item["data"]
+        steps = chain_data.get("steps", [])
+        max_urls = int((chain_data.get("angle") or {}).get("max_discovered_urls", 5))
+        for s_idx, step in enumerate(steps, 1):
+            step_item = arsenal_registry.get_arsenal_item(step["item_id"], default_dir=default_dir, live_dir=live_dir)
+            if step_item is None:
+                step_errors.append(f"Chain step '{step.get('step_id')}' references missing item '{step.get('item_id')}'")
+                continue
+            src_mode = step.get("input_source", "target")
+            targets_for_step = discovered_surfaces[:max_urls] if (src_mode == "previous_surfaces_or_target" and discovered_surfaces) else [target]
+            for st in targets_for_step:
+                step_events = _run_single(step_item, st, (step_item.get("data") or {}).get("angle") or {}, step_label=f"step {s_idx}/{len(steps)}: {step_item['id']}")
+                all_events.extend(step_events)
+                for ev in step_events:
+                    if ev.get("type") == "surface" and ev.get("url") and ev["url"] not in discovered_surfaces:
+                        discovered_surfaces.append(ev["url"])
+    else:
+        all_events = _run_single(item, target, (item.get("data") or {}).get("angle") or {}, step_label=item["kind"])
+        for ev in all_events:
+            if ev.get("type") == "surface" and ev.get("url") and ev["url"] not in discovered_surfaces:
+                discovered_surfaces.append(ev["url"])
+
+    findings = [e for e in all_events if e.get("type") == "finding"]
+    frictions = [e for e in all_events if e.get("type") == "friction"]
+    health_events = [e for e in all_events if e.get("type") == "health"]
+
+    if item["kind"] == "probe" and discovered_surfaces:
+        non_root = [u for u in discovered_surfaces if not u.rstrip("/").endswith(target.rstrip("/"))]
+        if non_root:
+            frictions.append({
+                "type": "friction", "friction_type": "unexplored_surface",
+                "evidence_summary": f"Discovered {len(non_root)} surface(s) with no chained follow-up: {', '.join(non_root[:5])}",
+                "suggested_upgrade_kind": "tool_chain",
+            })
+
+    ledger_summary = incident_ledger.record_incidents(target, findings, ledger_path=ledger_path)
+    mitigated_ids: list[str] = []
+    if reconcile and not step_errors:
+        active_fps_by_tool: dict[str, set[str]] = {tid: set() for tid in executed_tools}
+        for f in findings:
+            tid = str(f.get("tool_id") or item_id)
+            _inc_id, fp = incident_ledger.compute_fingerprint(target, str(f.get("vuln_class") or "unknown"), str(f.get("location") or target), tid)
+            active_fps_by_tool.setdefault(tid, set()).add(fp)
+        for tid, fps in active_fps_by_tool.items():
+            mitigated_ids.extend(incident_ledger.reconcile_mitigated(target, tid, fps, ledger_path=ledger_path))
+
+    upgrade_requests = []
+    for fr in frictions:
+        rec, path, action = emit_upgrade_request(
+            target=target, arsenal_item_id=item_id,
+            friction_type=str(fr.get("friction_type") or "inconclusive_signal"),
+            evidence_summary=str(fr.get("evidence_summary") or ""),
+            suggested_upgrade_kind=str(fr.get("suggested_upgrade_kind") or "tool_profile"),
+            candidates_dir=candidates_dir,
+        )
+        upgrade_requests.append({"request_id": rec["request_id"], "friction_type": rec["friction_type"], "action": action, "path": str(path)})
+
+    return {
+        "ok": not step_errors, "blocked": False, "error": "; ".join(step_errors) if step_errors else None,
+        "item_id": item_id, "target": target, "incidents": ledger_summary,
+        "mitigated": mitigated_ids, "upgrade_requests": upgrade_requests,
+        "health_events": health_events, "surfaces": discovered_surfaces,
+    }

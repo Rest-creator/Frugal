@@ -1,0 +1,17 @@
+{
+  "id": "web-auth-surface-low-and-slow",
+  "kind": "profile",
+  "version": "1.0.0",
+  "tool_id": "nuclei",
+  "target_types": ["url"],
+  "description": "Low-and-slow non-destructive auth, exposure, CORS, and misconfig sweep.",
+  "angle": {
+    "name": "low-and-slow-auth",
+    "tags": ["headers", "misconfig", "exposure", "cors", "ssl"],
+    "severity": ["low", "medium", "high", "critical"],
+    "jitter_ms": [250, 750],
+    "concurrency": 1,
+    "max_rps": 2.0,
+    "timeout_s": 15
+  }
+}

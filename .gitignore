@@ -1,6 +1,7 @@
 lab/logs/
 lab/suricata/output/
 orchestrator/state.json
+orchestrator/probe_state.json
 iem/verdicts/
 deploy_actor/approvals/
 deploy_actor/backups/
@@ -9,5 +10,9 @@ lab/tools/*/live.py
 tools/*/live.py
 prober/results/
 reports/
+reports/incidents.jsonl
+reports/incidents.md
+scope.json
+arsenal/live/
 __pycache__/
 *.pyc

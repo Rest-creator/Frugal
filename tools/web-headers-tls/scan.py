@@ -26,10 +26,29 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parent.parent.parent
 
-def _load_headers(target: str) -> dict[str, str]:
+
+class ScopeBlockedError(PermissionError):
+    """Raised when a live URL target fails Frugal's scope allowlist."""
+
+
+def _validate_live_url_scope(target: str, scope_policy: dict | None = None) -> None:
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    try:
+        import scope  # noqa: E402
+    except ImportError as exc:
+        raise ScopeBlockedError(f"SCOPE BLOCKED: scope module unavailable ({exc})") from exc
+    allowed, reason = scope.validate_target(target, policy=scope_policy)
+    if not allowed:
+        raise ScopeBlockedError(f"SCOPE BLOCKED: {reason}")
+
+
+def _load_headers(target: str, scope_policy: dict | None = None) -> dict[str, str]:
     headers: dict[str, str] = {}
     if target.startswith(("http://", "https://")):
+        _validate_live_url_scope(target, scope_policy=scope_policy)
         req = urllib.request.Request(target, method="GET")
         try:
             with urllib.request.urlopen(req, timeout=10) as resp:
@@ -49,8 +68,8 @@ def _load_headers(target: str) -> dict[str, str]:
     return headers
 
 
-def analyze(target: str, threshold: int = 1) -> list[dict]:
-    headers = _load_headers(target)
+def analyze(target: str, threshold: int = 1, scope_policy: dict | None = None) -> list[dict]:
+    headers = _load_headers(target, scope_policy=scope_policy)
     if not headers:
         return []
 
@@ -75,7 +94,12 @@ if __name__ == "__main__":
 
     target_arg = sys.argv[1]
     threshold = int(sys.argv[2]) if len(sys.argv) > 2 else 1
-    hits = analyze(target_arg, threshold)
+    try:
+        hits = analyze(target_arg, threshold)
+    except ScopeBlockedError as exc:
+        print(f"Frugal Web Headers & TLS Auditor (target={target_arg})\n")
+        print(f"  ERROR: {exc}", file=sys.stderr)
+        sys.exit(2)
 
     print(f"Frugal Web Headers & TLS Auditor (target={target_arg})\n")
     if hits:

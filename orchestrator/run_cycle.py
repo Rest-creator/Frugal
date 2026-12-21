@@ -45,17 +45,40 @@ DEFAULT_MAX_ATTEMPTS = 3
 def discover_findings(candidates_dir: Path = CANDIDATES_DIR) -> list[str]:
     if not candidates_dir.exists():
         return []
-    return sorted(p.stem for p in candidates_dir.glob("FINDING-*.md"))
+    findings = [p.stem for p in candidates_dir.glob("FINDING-*.md")]
+    upgrades = [p.stem for p in candidates_dir.glob("UPGRADE_REQUEST-*.json")]
+    return sorted(findings + upgrades)
 
 
 def run(cmd: list[str]) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, capture_output=True, text=True)
 
 
-def _select_igm_script(generator: str) -> Path:
+def _select_igm_script(generator: str, finding_id: str) -> Path:
+    if finding_id.startswith("UPGRADE_REQUEST-"):
+        return ROOT / "igm" / "generate_upgrade.py"
     if generator == "deterministic":
         return ROOT / "igm" / "generate_candidate.py"
     return ROOT / "igm" / "generate_candidate_llm.py"
+
+
+def _resolve_candidate_artifact(candidates_dir: Path, candidate_id: str) -> Path:
+    meta_path = candidates_dir / candidate_id / "candidate.json"
+    if meta_path.exists():
+        try:
+            meta = json.loads(meta_path.read_text())
+            rel = meta.get("diff_or_new_artifact")
+            if rel:
+                p = Path(rel)
+                if not p.is_absolute():
+                    cand_direct = candidates_dir / candidate_id / Path(rel).name
+                    if cand_direct.exists():
+                        return cand_direct
+                    return ROOT / rel
+                return p
+        except (OSError, json.JSONDecodeError):
+            pass
+    return candidates_dir / candidate_id / "detect.py"
 
 
 def advance_job(
@@ -75,7 +98,7 @@ def advance_job(
 ) -> dict:
     finding_id = job["finding_id"]
     status = job["status"]
-    igm_bin = igm_script or _select_igm_script(generator)
+    igm_bin = igm_script or _select_igm_script(generator, finding_id)
     iem_bin = iem_script or (ROOT / "iem" / "run_evaluation.py")
     deploy_bin = deploy_script or (ROOT / "deploy_actor" / "deploy.py")
 
@@ -83,7 +106,14 @@ def advance_job(
         attempt = int(job.get("attempts", 0)) + 1
         print(f"[{finding_id}] {status} -> running IGM (attempt {attempt}/{max_attempts})")
         cmd = [sys.executable, str(igm_bin), finding_id]
-        if generator != "deterministic" or igm_script is not None:
+        if finding_id.startswith("UPGRADE_REQUEST-") and igm_script is None:
+            if generator == "deterministic":
+                cmd.append("--deterministic")
+            elif provider:
+                cmd.extend(["--provider", provider])
+            if job.get("last_verdict_path"):
+                cmd.extend(["--previous-verdict", str(job["last_verdict_path"])])
+        elif generator != "deterministic" or igm_script is not None:
             if provider:
                 cmd.extend(["--provider", provider])
             if job.get("last_verdict_path"):
@@ -112,7 +142,7 @@ def advance_job(
         return job
 
     if status == "igm_done":
-        candidate_path = candidates_dir / job["candidate_id"] / "detect.py"
+        candidate_path = _resolve_candidate_artifact(candidates_dir, job["candidate_id"])
         print(f"[{finding_id}] igm_done -> running IEM against {candidate_path}")
         result = run([sys.executable, str(iem_bin), str(candidate_path), job["candidate_id"]])
 

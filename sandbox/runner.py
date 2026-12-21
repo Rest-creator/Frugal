@@ -1,0 +1,316 @@
+"""Hardened Docker sandbox runner for Frugal V1 (stdlib-only).
+
+Enforces strict container isolation for both external scanners and untrusted
+IGM-generated candidate scripts:
+  - `--rm` (ephemeral containers)
+  - `--cap-drop=ALL` & `--security-opt=no-new-privileges:true`
+  - `--pids-limit=256`, `--cpus=1.0`, `--memory=512m`
+  - `--read-only` rootfs + `--tmpfs /tmp:rw,noexec,nosuid,size=64m`
+  - `--network=none` by default; container network access is ONLY permitted
+    when an explicit `target` is supplied AND passes `scope.validate_target()`.
+"""
+from __future__ import annotations
+
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import config  # noqa: E402
+import scope  # noqa: E402
+
+_CACHED_PYTHON_IMAGE: str | None = None
+
+
+@dataclass(frozen=True)
+class DockerRunResult:
+    ok: bool
+    returncode: int
+    stdout: str
+    stderr: str
+    error: str | None = None
+
+
+def docker_available() -> tuple[bool, str]:
+    docker_bin = shutil.which("docker")
+    if not docker_bin:
+        return False, "docker CLI not found in PATH"
+    try:
+        proc = subprocess.run(
+            [docker_bin, "info", "--format", "{{.ServerVersion}}"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, f"docker daemon unreachable: {exc}"
+    if proc.returncode != 0:
+        msg = (proc.stderr or proc.stdout).strip().splitlines()[:1]
+        return False, f"docker daemon error: {msg[0] if msg else 'unknown'}"
+    return True, f"docker {proc.stdout.strip()}"
+
+
+def detect_python_image(candidates: tuple[str, ...] = config.DEFAULT_SANDBOX_PYTHON_IMAGES) -> str | None:
+    """Return the first locally available Python-capable container image."""
+    global _CACHED_PYTHON_IMAGE
+    if _CACHED_PYTHON_IMAGE is not None:
+        return _CACHED_PYTHON_IMAGE
+
+    docker_bin = shutil.which("docker")
+    if not docker_bin:
+        return None
+
+    for image in candidates:
+        try:
+            proc = subprocess.run(
+                [docker_bin, "image", "inspect", image],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            if proc.returncode == 0:
+                _CACHED_PYTHON_IMAGE = image
+                return image
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+    return None
+
+
+def _check_network_scope(
+    network_mode: str,
+    target: str | None,
+    *,
+    scope_policy: dict | None = None,
+    scope_path: Path = config.SCOPE_FILE,
+) -> tuple[bool, str | None]:
+    if network_mode == "none":
+        return True, None
+    if not target:
+        return (
+            False,
+            f"SCOPE BLOCKED: network_mode='{network_mode}' requires an explicit authorized `target`.",
+        )
+    allowed, reason = scope.validate_target(target, policy=scope_policy, scope_path=scope_path)
+    if not allowed:
+        return False, f"SCOPE BLOCKED: {reason}"
+    return True, None
+
+
+def build_docker_command(
+    image: str,
+    tool_args: list[str],
+    *,
+    mounts: list[tuple[Path, str, bool]] | None = None,
+    mount_path: Path | None = None,
+    mount_target: str = "/target",
+    cache_volume: tuple[str, str] | None = None,
+    network_mode: str = "none",
+    env: dict[str, str] | None = None,
+    cpus: str = config.DEFAULT_SANDBOX_CPUS,
+    memory: str = config.DEFAULT_SANDBOX_MEMORY,
+    pids_limit: int = config.DEFAULT_SANDBOX_PIDS_LIMIT,
+    read_only_rootfs: bool = True,
+    tmpfs_spec: str = config.DEFAULT_SANDBOX_TMPFS_SPEC,
+) -> list[str]:
+    """Assemble the hardened `docker run` argument vector."""
+    cmd = [
+        "docker",
+        "run",
+        "--rm",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges:true",
+        f"--pids-limit={pids_limit}",
+        f"--cpus={cpus}",
+        f"--memory={memory}",
+        f"--network={network_mode}",
+    ]
+    if read_only_rootfs:
+        cmd.append("--read-only")
+    if tmpfs_spec:
+        cmd.extend(["--tmpfs", tmpfs_spec])
+
+    if mount_path is not None:
+        resolved = mount_path.expanduser().resolve()
+        if resolved.is_file():
+            dest = f"{mount_target.rstrip('/')}/{resolved.name}"
+            cmd.extend(["-v", f"{resolved}:{dest}:ro"])
+        else:
+            cmd.extend(["-v", f"{resolved}:{mount_target}:ro"])
+
+    if mounts:
+        for host_path, container_dest, is_ro in mounts:
+            resolved = host_path.expanduser().resolve()
+            mode = "ro" if is_ro else "rw"
+            cmd.extend(["-v", f"{resolved}:{container_dest}:{mode}"])
+
+    if cache_volume is not None:
+        vol_name, container_dir = cache_volume
+        cmd.extend(["-v", f"{vol_name}:{container_dir}"])
+
+    if env:
+        for k, v in env.items():
+            cmd.extend(["-e", f"{k}={v}"])
+
+    cmd.append(image)
+    cmd.extend(tool_args)
+    return cmd
+
+
+def run_docker_tool(
+    image: str,
+    tool_args: list[str],
+    *,
+    mount_path: Path | None = None,
+    mount_target: str = "/target",
+    mounts: list[tuple[Path, str, bool]] | None = None,
+    cache_volume: tuple[str, str] | None = None,
+    network_mode: str = "none",
+    target: str | None = None,
+    scope_policy: dict | None = None,
+    scope_path: Path = config.SCOPE_FILE,
+    env: dict[str, str] | None = None,
+    timeout: int = 180,
+    cpus: str = config.DEFAULT_SANDBOX_CPUS,
+    memory: str = config.DEFAULT_SANDBOX_MEMORY,
+    pids_limit: int = config.DEFAULT_SANDBOX_PIDS_LIMIT,
+    read_only_rootfs: bool = True,
+    tmpfs_spec: str = config.DEFAULT_SANDBOX_TMPFS_SPEC,
+) -> DockerRunResult:
+    """Execute a container image with strict scope, privilege, and resource bounds."""
+    scope_ok, scope_err = _check_network_scope(
+        network_mode, target, scope_policy=scope_policy, scope_path=scope_path
+    )
+    if not scope_ok:
+        return DockerRunResult(ok=False, returncode=2, stdout="", stderr="", error=scope_err)
+
+    if mount_path is not None and not mount_path.expanduser().resolve().exists():
+        return DockerRunResult(
+            ok=False,
+            returncode=2,
+            stdout="",
+            stderr="",
+            error=f"target path does not exist: {mount_path}",
+        )
+    if mounts:
+        for host_path, _dest, _ro in mounts:
+            if not host_path.expanduser().resolve().exists():
+                return DockerRunResult(
+                    ok=False,
+                    returncode=2,
+                    stdout="",
+                    stderr="",
+                    error=f"mount path does not exist: {host_path}",
+                )
+
+    ok, detail = docker_available()
+    if not ok:
+        return DockerRunResult(ok=False, returncode=-1, stdout="", stderr="", error=detail)
+
+    cmd = build_docker_command(
+        image,
+        tool_args,
+        mounts=mounts,
+        mount_path=mount_path,
+        mount_target=mount_target,
+        cache_volume=cache_volume,
+        network_mode=network_mode,
+        env=env,
+        cpus=cpus,
+        memory=memory,
+        pids_limit=pids_limit,
+        read_only_rootfs=read_only_rootfs,
+        tmpfs_spec=tmpfs_spec,
+    )
+
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return DockerRunResult(
+            ok=False,
+            returncode=-1,
+            stdout="",
+            stderr="",
+            error=f"docker container timed out after {timeout}s ({image})",
+        )
+    except OSError as exc:
+        return DockerRunResult(ok=False, returncode=-1, stdout="", stderr="", error=str(exc))
+
+    return DockerRunResult(
+        ok=True,
+        returncode=proc.returncode,
+        stdout=proc.stdout,
+        stderr=proc.stderr,
+        error=None,
+    )
+
+
+def run_python_in_sandbox(
+    script_path: Path,
+    args: list[str],
+    mounts: list[tuple[Path, str, bool]] | None = None,
+    timeout_s: int = 30,
+    network_target: str | None = None,
+    *,
+    image: str | None = None,
+    scope_policy: dict | None = None,
+    scope_path: Path = config.SCOPE_FILE,
+    cpus: str = config.DEFAULT_SANDBOX_CPUS,
+    memory: str = config.DEFAULT_SANDBOX_MEMORY,
+) -> DockerRunResult:
+    """Run an untrusted Python script inside an isolated, read-only container."""
+    resolved_script = script_path.expanduser().resolve()
+    if not resolved_script.exists():
+        return DockerRunResult(
+            ok=False,
+            returncode=2,
+            stdout="",
+            stderr="",
+            error=f"script does not exist: {resolved_script}",
+        )
+
+    network_mode = "bridge" if network_target else "none"
+    scope_ok, scope_err = _check_network_scope(
+        network_mode, network_target, scope_policy=scope_policy, scope_path=scope_path
+    )
+    if not scope_ok:
+        return DockerRunResult(ok=False, returncode=2, stdout="", stderr="", error=scope_err)
+
+    ok, detail = docker_available()
+    if not ok:
+        return DockerRunResult(ok=False, returncode=-1, stdout="", stderr="", error=detail)
+
+    chosen_image = image or detect_python_image()
+    if not chosen_image:
+        return DockerRunResult(
+            ok=False,
+            returncode=-1,
+            stdout="",
+            stderr="",
+            error=(
+                "No local Python container image found for sandbox execution "
+                f"(checked: {', '.join(config.DEFAULT_SANDBOX_PYTHON_IMAGES)})."
+            ),
+        )
+
+    container_script = "/sandbox/script.py"
+    all_mounts: list[tuple[Path, str, bool]] = [(resolved_script, container_script, True)]
+    if mounts:
+        all_mounts.extend(mounts)
+
+    return run_docker_tool(
+        chosen_image,
+        ["python3", "-B", container_script, *args],
+        mounts=all_mounts,
+        network_mode=network_mode,
+        target=network_target,
+        scope_policy=scope_policy,
+        scope_path=scope_path,
+        timeout=timeout_s,
+        cpus=cpus,
+        memory=memory,
+    )

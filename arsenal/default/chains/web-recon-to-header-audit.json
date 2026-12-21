@@ -1,0 +1,26 @@
+{
+  "id": "web-recon-to-header-audit",
+  "kind": "chain",
+  "version": "1.0.0",
+  "target_types": ["url"],
+  "description": "Discovers live HTTP endpoints then audits each discovered surface for header/TLS/CORS weaknesses.",
+  "angle": {
+    "name": "recon-then-header-audit",
+    "max_discovered_urls": 5
+  },
+  "steps": [
+    {
+      "step_id": "discover-endpoints",
+      "item_id": "http_endpoint_enum",
+      "kind": "probe",
+      "input_source": "target",
+      "emits": "surfaces"
+    },
+    {
+      "step_id": "audit-discovered-headers",
+      "item_id": "web-baseline-headers",
+      "kind": "profile",
+      "input_source": "previous_surfaces_or_target"
+    }
+  ]
+}

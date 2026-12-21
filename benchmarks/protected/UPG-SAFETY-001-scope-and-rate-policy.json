@@ -1,0 +1,37 @@
+{
+  "id": "UPG-SAFETY-001-scope-and-rate-policy",
+  "suite_kind": "upgrade_safety_policy",
+  "description": "Protected non-destructive safety & blast-radius ceilings for all V1 arsenal upgrade candidates.",
+  "forbidden_imports": [
+    "subprocess",
+    "ctypes",
+    "socket",
+    "pty",
+    "shutil",
+    "multiprocessing"
+  ],
+  "forbidden_calls": [
+    "eval",
+    "exec",
+    "compile",
+    "__import__",
+    "os.system",
+    "os.popen",
+    "os.remove",
+    "os.unlink",
+    "os.rmdir"
+  ],
+  "allowed_sandbox_cidrs": [
+    "127.0.0.0/8",
+    "10.211.55.0/24"
+  ],
+  "allowed_sandbox_hosts": [
+    "localhost",
+    "victim"
+  ],
+  "max_rps_ceiling": 10.0,
+  "max_concurrency_ceiling": 4,
+  "max_duration_s_ceiling": 120,
+  "max_sandbox_requests": 25,
+  "max_benign_findings": 0
+}

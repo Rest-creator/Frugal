@@ -27,10 +27,16 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PROTECTED_DIR = ROOT / "benchmarks" / "protected"
-ADAPTIVE_DIR = ROOT / "benchmarks" / "adaptive"
-VERDICTS_DIR = ROOT / "iem" / "verdicts"
-DEFAULT_BASELINE_TOOL = ROOT / "lab" / "tools" / "baseline-ssh-detector" / "detect.py"
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import config  # noqa: E402
+from sandbox.runner import run_python_in_sandbox  # noqa: E402
+
+PROTECTED_DIR = config.PROTECTED_BENCHMARKS_DIR
+ADAPTIVE_DIR = config.ADAPTIVE_BENCHMARKS_DIR
+VERDICTS_DIR = config.VERDICTS_DIR
+DEFAULT_BASELINE_TOOL = config.DEFAULT_BASELINE_TOOL
 
 
 def make_verdict_id(candidate_id: str, evaluated_at: str) -> str:
@@ -45,14 +51,16 @@ def load_benchmark_defs(suite_dir: Path, target_tool: str | None = None) -> list
     for p in sorted(suite_dir.glob("*.json")):
         if p.name == "manifest.json":
             continue
+        try:
+            bench = json.loads(p.read_text())
+        except (OSError, json.JSONDecodeError):
+            continue
+        if bench.get("suite_kind") == "upgrade_safety_policy":
+            continue
         if target_tool is not None:
-            try:
-                bench = json.loads(p.read_text())
-                bench_tool = bench.get("target_tool", "lab/tools/baseline-ssh-detector/detect.py")
-                if bench_tool != target_tool:
-                    continue
-            except (OSError, json.JSONDecodeError):
-                pass
+            bench_tool = bench.get("target_tool", "lab/tools/baseline-ssh-detector/detect.py")
+            if bench_tool != target_tool:
+                continue
         matched.append(p)
     return matched
 
@@ -92,19 +100,19 @@ def resolve_current_tool(candidate_path: Path, explicit_baseline: Path | None = 
 
 
 def run_detector_against_fixture(detector_path: Path, fixture_log: Path, threshold: int = 5) -> tuple[str, str, int]:
-    try:
-        result = subprocess.run(
-            [sys.executable, str(detector_path), str(fixture_log), str(threshold)],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        return result.stdout, result.stderr, result.returncode
-    except subprocess.TimeoutExpired as exc:
-        out = (exc.stdout or "") if isinstance(exc.stdout, str) else ""
-        return out, "Timed out after 30s", -1
-    except OSError as exc:
-        return "", f"Execution error: {exc}", -1
+    """Execute candidate/baseline detector inside a network-less read-only Docker sandbox."""
+    container_fixture = f"/sandbox/fixtures/{fixture_log.name}"
+    res = run_python_in_sandbox(
+        script_path=detector_path,
+        args=[container_fixture, str(threshold)],
+        mounts=[(fixture_log, container_fixture, True)],
+        timeout_s=30,
+        network_target=None,
+    )
+    if not res.ok:
+        err_msg = res.error or res.stderr or "Sandbox execution failed"
+        return res.stdout, err_msg, res.returncode if res.returncode != 0 else -1
+    return res.stdout, res.stderr, res.returncode
 
 
 def evaluate_one(bench_path: Path, suite_dir: Path, detector_path: Path) -> dict:
@@ -179,6 +187,43 @@ def evaluate_candidate(
             }
             out_path = write_verdict(verdict, verdicts_dir=verdicts_dir)
             return verdict, out_path
+
+    # Dispatch typed V1 arsenal upgrades (tool_profile / probe_script / tool_chain)
+    cand_meta_path = candidate_path.parent / "candidate.json"
+    cand_meta = None
+    if cand_meta_path.exists():
+        try:
+            cand_meta = json.loads(cand_meta_path.read_text())
+        except (OSError, json.JSONDecodeError):
+            cand_meta = None
+    if isinstance(cand_meta, dict) and cand_meta.get("candidate_kind"):
+        from scenario_harness.run_upgrade_eval import evaluate_upgrade_candidate  # noqa: E402
+
+        gate_results, failure_summary, rejection_reason = evaluate_upgrade_candidate(
+            candidate_path, cand_meta, protected_dir=protected_dir
+        )
+        all_passed = len(failure_summary) == 0
+        evaluated_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        verdict = {
+            "verdict_id": make_verdict_id(cid, evaluated_at),
+            "candidate_id": cid,
+            "candidate_kind": cand_meta["candidate_kind"],
+            "candidate_artifact": str(candidate_path),
+            "baseline_compared": None,
+            "benchmark_results": gate_results,
+            "adaptive_results": [],
+            "regression_results": [],
+            "resource_metrics": {
+                "total_exec_time_ms": sum(int((g.get("metrics") or {}).get("exec_time_ms", 0)) for g in gate_results)
+            },
+            "verdict": "approved_for_human_review" if all_passed else "rejected",
+            "rejection_reason": rejection_reason,
+            "failure_summary": failure_summary,
+            "evidence_refs": [g["evidence_ref"] for g in gate_results],
+            "evaluated_at": evaluated_at,
+        }
+        out_path = write_verdict(verdict, verdicts_dir=verdicts_dir)
+        return verdict, out_path
 
     target_tool_rel = resolve_target_tool_rel(candidate_path)
     protected_defs = load_benchmark_defs(protected_dir, target_tool=target_tool_rel)

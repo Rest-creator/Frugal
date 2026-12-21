@@ -99,3 +99,13 @@ deploy actor's mutable runtime target closes this permanently: no deploy,
 however many times repeated, can ever change what a fresh clone's
 reference tool does.
 **Status:** Accepted.
+
+## ADR-009: CLI-first continuous probing engine, Active Arsenal separation & 4-gate sandboxed IEM
+**Date:** 2026-12-10
+**Decision:** Frugal V1 operates as a CLI-first (`frugal`), sandbox-contained continuous probing and tool-coordination engine:
+1. **Fail-closed target scope (`scope.py` + gitignored `scope.json`):** Every network-capable tool, sandbox container, and probe pass fails closed unless the target matches an explicit allowlist and is outside unconditional blocked CIDRs (`169.254.0.0/16`, `fe80::/10`, `0.0.0.0/8`).
+2. **Active Arsenal separation (extending ADR-008):** Bundled probing tools, profiles, and chains live in immutable `arsenal/default/{profiles,probes,chains}/`; runtime execution and `deploy_actor` promotions target gitignored `arsenal/live/` with full backup and rollback in `deploy_actor/version_ledger.jsonl`.
+3. **Deduplicated Incident Ledger (`reporter/incident_ledger.py`):** Verified target findings persist in `reports/incidents.jsonl` (+ `reports/incidents.md`) with deterministic fingerprinting, `first_seen`/`last_seen`, occurrence counts, and automatic mitigation reconciliation.
+4. **4-Gate Sandboxed IEM (`scenario_harness/run_upgrade_eval.py`):** Typed arsenal upgrades (`tool_profile`, `probe_script`, `tool_chain`) generated from `UPGRADE_REQUEST-*.json` friction records must pass Static/AST Safety, Target Allowlist Scope, Hardened `--network=none` Container Blast-Radius & Liveness, and Signal Quality gates—governed by SHA-256 sealed `benchmarks/protected/UPG-SAFETY-001-scope-and-rate-policy.json`—before human approval (`ADR-005`) and deployment.
+**Why:** Shifts V1 from passive single-detector patching to continuous, non-destructive security posture probing while keeping all core invariants (actor separation, fail-closed integrity, sandbox containment, human approval, and rollback) strictly enforced.
+**Status:** Accepted.

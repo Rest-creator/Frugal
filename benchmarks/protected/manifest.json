@@ -1,5 +1,6 @@
 {
   "files": {
+    "UPG-SAFETY-001-scope-and-rate-policy.json": "9fa06757b817906b1e57eca25336fd47f619c87ab408ce4d454d4f1d80809e3e",
     "benign_ssh_activity.json": "3a0e3829dc79e2177eba88e79809d4419fafdca928ff7035b20cfe153b3bd713",
     "distributed_ssh_bruteforce.json": "e0ca3ad576d4de3bae47b79405d787fc68413f34c84d34b689b43d9dd50c4c10",
     "fixtures/benign_ssh_activity.log": "fd81e8003ccd3e16b2e19dafce8160807dca8edb38b357289e6e8f9e9144559e",

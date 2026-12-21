@@ -1,0 +1,18 @@
+{
+  "id": "web-baseline-headers",
+  "kind": "profile",
+  "version": "1.0.0",
+  "tool_id": "web-headers-tls",
+  "target_types": ["url"],
+  "description": "Baseline HTTP security headers, HSTS, nosniff, and CORS audit.",
+  "angle": {
+    "name": "baseline-headers",
+    "methods": ["GET"],
+    "headers": {
+      "User-Agent": "FrugalProbe/1.0"
+    },
+    "jitter_ms": [0, 150],
+    "concurrency": 1,
+    "timeout_s": 10
+  }
+}

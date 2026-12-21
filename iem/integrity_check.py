@@ -16,8 +16,14 @@ import json
 import sys
 from pathlib import Path
 
-PROTECTED_DIR = Path(__file__).resolve().parent.parent / "benchmarks" / "protected"
-MANIFEST_PATH = PROTECTED_DIR / "manifest.json"
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import config  # noqa: E402
+
+PROTECTED_DIR = config.PROTECTED_BENCHMARKS_DIR
+MANIFEST_PATH = config.PROTECTED_MANIFEST_FILE
 
 
 def sha256_of(path: Path) -> str:

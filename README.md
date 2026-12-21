@@ -1,13 +1,43 @@
 # Frugal
 
-AI-driven cybersecurity defence system with recursive, tool-level
-self-improvement. See `Docs/Research V1.md` for the concept, `ARCHITECTURE.md`
-for the V1 design, `Docs/DECISIONS_LOG.md` for ADRs, and
-`Docs/IGM-IEM-SPEC.md` for the IGM/IEM/deploy-actor interface contract.
+CLI-first, sandbox-contained continuous probing & tool-coordination engine with
+human-gated, tool-level self-improvement. See `Docs/Research V1.md` for the
+concept, `ARCHITECTURE.md` for the V1 design, `Docs/DECISIONS_LOG.md` for
+ADR-001..009, and `Docs/IGM-IEM-SPEC.md` for the IGM/IEM/deploy-actor contract.
+
+## Quickstart CLI (`frugal`)
+
+```bash
+# 1. Configure fail-closed target scope allowlist & rate limits
+frugal target set --allow-host victim --allow-cidr 10.211.55.0/24 --allow-url http://10.211.55.10:8080 --max-rps 5.0
+frugal target show
+frugal target verify http://10.211.55.10:8080
+
+# 2. Inspect active probing arsenal (profiles, probes, multi-tool chains)
+frugal arsenal list
+frugal arsenal show web-recon-to-header-audit
+
+# 3. Run single-pass or continuous angle-shifting probing
+frugal probe once --target http://10.211.55.10:8080
+frugal probe start --target http://10.211.55.10:8080 --interval 30
+frugal probe status [--reset-breaker]
+
+# 4. Inspect deduplicated timestamped incident ledger
+frugal incidents --status open --export-md
+
+# 5. Review friction-driven upgrade requests, evaluate via 4-gate IEM, approve & deploy
+frugal upgrades
+frugal upgrades --eval UPGRADE_REQUEST-<id> [--deterministic]
+frugal approve <verdict_id> --by <your-name> --notes "reviewed"
+frugal deploy <verdict_id>
+frugal rollback <deploy_id>
+```
 
 ## Status
 
-Sprint 1 in progress.
+V1 Phases 1–3 complete (stdlib-only Python, fail-closed scope & integrity gates, hardened Docker sandbox, active arsenal registry, continuous probing loop + circuit breaker, deduplicated incident ledger, and 4-gate IEM upgrade pipeline).
+
+### Historical Sprint-1 / Lab Milestones
 
 - Lab: isolated Docker Compose lab up; `lab/scenarios/seed_distributed_ssh.sh`
   run end-to-end (3 attacker IPs, 9 failed logins against one account; the

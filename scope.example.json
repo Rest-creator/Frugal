@@ -1,0 +1,22 @@
+{
+  "allowlisted_hosts": [
+    "victim",
+    "localhost"
+  ],
+  "allowlisted_cidrs": [
+    "10.211.55.0/24",
+    "127.0.0.0/8"
+  ],
+  "allowlisted_urls": [
+    "http://10.211.55.10:8080"
+  ],
+  "blocked_cidrs": [
+    "169.254.0.0/16",
+    "fe80::/10",
+    "0.0.0.0/8"
+  ],
+  "max_rps": 5.0,
+  "max_concurrency": 2,
+  "max_duration_s": 60,
+  "updated_at": "2026-12-10T00:00:00Z"
+}

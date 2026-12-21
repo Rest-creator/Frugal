@@ -1,56 +1,54 @@
 # Frugal V1 — Architecture
 
-Status: Draft (Sprint 0 — pre-implementation). See `Docs/Research V1.md` for the
-original concept and `Docs/DECISIONS_LOG.md` for ADRs.
+Status: **V1 CLI Continuous Probing & Tool-Coordination Engine** (see `Docs/Research V1.md` for the original concept, `Docs/DECISIONS_LOG.md` for ADR-001..009, and `Docs/IGM-IEM-SPEC.md` for actor contracts).
 
 ## 1. Guiding constraint
 
-Frugal's own improvement pipeline (IGM → IEM → deploy) is the highest-risk
-attack surface in this system: it is a mechanism that proposes and (if
-approved) applies changes to the security tooling defending the
-infrastructure. Every architectural choice below exists to keep that
-pipeline auditable, separated, and non-self-certifying. Treat all IGM output
-as **untrusted input**, never as trusted code, all the way through IEM.
+Frugal's improvement pipeline (`UPGRADE_REQUEST` / `FINDING` → IGM → IEM → Human Gate → Deploy) is the highest-risk attack surface in the system. Every architectural choice keeps that pipeline auditable, sandbox-contained, separated, and non-self-certifying. All IGM output is treated as **untrusted input** and evaluated inside hardened `--network=none` Docker containers.
 
-## 2. Components
+## 2. V1 Components & Data Flow
 
 ```
-                     PROTECTED LAB ENVIRONMENT
-                              |
-                    Security Monitoring Tools
-                   (Wazuh, Suricata, auditd, OpenVAS)
-                              |
-                        Findings / Events
-                              |
-                              v
-                    +-------------------+
-                    |   ORCHESTRATOR    |  (FastAPI, Postgres-backed job table)
-                    +-------------------+
-                      |              |
-                      v              v
-               +-----------+   +-----------+
-               |    IGM    |   |    IEM    |
-               | generate  |   | evaluate  |
-               |   only    |   |   only    |
-               +-----------+   +-----------+
-                      |              ^
-                      v              |
-               candidates/       scenario harness
-               (staged, not      + protected benchmarks
-                live config)     (integrity-sealed)
-                                      |
-                                      v
-                               verdict + evidence
-                               (structured, logged)
-                                      |
-                                      v
-                            HUMAN APPROVAL GATE
-                                      |
-                                      v
-                          DEPLOY ACTOR (separate identity)
-                                      |
-                                      v
-                       live tool config + version/rollback ledger
+              AUTHORIZED TARGET (gated by fail-closed scope.json)
+                                      ^
+                                      |  (rate/concurrency/circuit-breaker capped)
+                     +----------------------------------+
+                     |  CONTINUOUS PROBE LOOP & SANDBOX |  (orchestrator/probe_loop.py,
+                     |  sandbox/runner.py, arsenal/live)|   prober/adversarial_runner.py)
+                     +----------------------------------+
+                           |                       |
+               verified exposures          scanning friction
+                           v                       v
+               reports/incidents.jsonl    candidates/UPGRADE_REQUEST-*.json
+               reports/incidents.md                |
+                                                   v
+                                        +---------------------+
+                                        |     ORCHESTRATOR    | (orchestrator/run_cycle.py)
+                                        +---------------------+
+                                           |               |
+                                           v               v
+                                    +-----------+   +-----------+
+                                    |    IGM    |   |    IEM    |
+                                    | generate  |   | 4-gate    |
+                                    |   only    |   | sandboxed |
+                                    +-----------+   +-----------+
+                                           |               ^
+                                           v               |
+                                    candidates/      scenario_harness/
+                                    CAND-UPG-*/      + benchmarks/protected/
+                                                     (SHA-256 sealed)
+                                                           |
+                                                           v
+                                                    VERDICT-*.json
+                                                           |
+                                                           v
+                                                  HUMAN APPROVAL GATE (ADR-005)
+                                                           |
+                                                           v
+                                                  DEPLOY ACTOR (deploy_actor/)
+                                                           |
+                                                           v
+                                               arsenal/live/ + version_ledger.jsonl
 ```
 
 ## 3. Separation of duties (hard requirement, not convention)

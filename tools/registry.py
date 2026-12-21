@@ -35,6 +35,40 @@ class SecurityTool:
             return live, "live"
         return ref, "reference"
 
+    def resolve_executable_for_target(self, target_str: str | None = None, root: Path = ROOT) -> tuple[Path, str]:
+        """Resolve the best executable for a specific target path.
+
+        For multi-format tools like `auth-log-analyzer` (which covers both
+        plain SSH auth logs and HBEC OTel JSONL logs), route `.jsonl` / JSON
+        targets to `hbec-auth-detector` and plain-text syslog/SSH targets to
+        `baseline-ssh-detector`, honoring ADR-008 (`live.py` over reference)
+        for each detector independently.
+        """
+        if target_str and self.id == "auth-log-analyzer":
+            p = Path(target_str).expanduser()
+            is_jsonl = p.suffix.lower() == ".jsonl"
+            if not is_jsonl and p.is_file():
+                try:
+                    with p.open("r", errors="ignore") as fh:
+                        for line in fh:
+                            stripped = line.strip()
+                            if stripped:
+                                is_jsonl = stripped.startswith("{")
+                                break
+                except OSError:
+                    pass
+            rel = (
+                "lab/tools/hbec-auth-detector/detect.py"
+                if is_jsonl
+                else "lab/tools/baseline-ssh-detector/detect.py"
+            )
+            ref = (root / rel).resolve()
+            live = ref.with_name("live.py")
+            if live.exists():
+                return live, "live"
+            return ref, "reference"
+        return self.resolve_executable(root)
+
 
 FIRST_WAVE_TOOLS: tuple[SecurityTool, ...] = (
     SecurityTool(
@@ -83,12 +117,58 @@ FIRST_WAVE_TOOLS: tuple[SecurityTool, ...] = (
 )
 
 
-def list_tools() -> list[SecurityTool]:
-    return list(FIRST_WAVE_TOOLS)
+DOCKER_TOOLS: tuple[SecurityTool, ...] = (
+    SecurityTool(
+        id="gitleaks",
+        name="Gitleaks Secret Scanner",
+        category="Repo / Config",
+        runtime="docker",
+        description="Industry-grade secret scanner (zricethezav/gitleaks, offline read-only container)",
+        reference_script="tools/gitleaks/scan.py",
+        target_types=("codebase",),
+        probe_target_tools=(),
+    ),
+    SecurityTool(
+        id="trivy",
+        name="Trivy Vuln & Misconfig",
+        category="Dependencies / IaC",
+        runtime="docker",
+        description="CVE, secret & IaC misconfiguration scanner (aquasec/trivy fs)",
+        reference_script="tools/trivy/scan.py",
+        target_types=("codebase",),
+        probe_target_tools=(),
+    ),
+    SecurityTool(
+        id="semgrep",
+        name="Semgrep SAST",
+        category="Codebase AST",
+        runtime="docker",
+        description="Multi-language static analysis with p/security-audit rules (semgrep/semgrep)",
+        reference_script="tools/semgrep/scan.py",
+        target_types=("codebase",),
+        probe_target_tools=(),
+    ),
+    SecurityTool(
+        id="nuclei",
+        name="Nuclei Web Scanner",
+        category="HTTP / Network",
+        runtime="docker",
+        description="Template-based live web vulnerability & misconfig scanner (projectdiscovery/nuclei)",
+        reference_script="tools/nuclei/scan.py",
+        target_types=("url",),
+        probe_target_tools=(),
+    ),
+)
+
+ALL_TOOLS: tuple[SecurityTool, ...] = FIRST_WAVE_TOOLS + DOCKER_TOOLS
+
+
+def list_tools(*, include_docker: bool = True) -> list[SecurityTool]:
+    return list(ALL_TOOLS if include_docker else FIRST_WAVE_TOOLS)
 
 
 def get_tool(tool_id: str) -> SecurityTool | None:
-    for tool in FIRST_WAVE_TOOLS:
+    for tool in ALL_TOOLS:
         if tool.id == tool_id:
             return tool
     return None
