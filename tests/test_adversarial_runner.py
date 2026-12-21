@@ -93,9 +93,13 @@ class TestAdversarialRunner(unittest.TestCase):
             )
             self.assertTrue(res1["ok"])
             self.assertEqual(seen_profile_targets, ["http://10.211.55.10:8080/api", "http://10.211.55.10:8080/admin"])
-            self.assertEqual(len(res1["incidents"]["created"]), 2)
+            # Deduplicated by (target, rule_id, severity): 1 incident listing both affected paths
+            self.assertEqual(len(res1["incidents"]["created"]), 1)
+            open_recs = incident_ledger.query_incidents(status="open", ledger_path=ledger)
+            self.assertEqual(len(open_recs), 1)
+            self.assertEqual(open_recs[0]["affected_paths"], ["/api", "/admin"])
 
-            # Second pass: findings fixed -> reconcile_mitigated flips both to mitigated
+            # Second pass: findings fixed -> reconcile_mitigated flips the incident to mitigated
             def fake_profile_exec_clean(item, target, angle, **_kw):
                 return {"ok": True, "error": None, "tool_ids": ["web-headers-tls"], "events": []}
 
@@ -110,9 +114,9 @@ class TestAdversarialRunner(unittest.TestCase):
                 profile_executor=fake_profile_exec_clean,
             )
             self.assertTrue(res2["ok"])
-            self.assertEqual(len(res2["mitigated"]), 2)
+            self.assertEqual(len(res2["mitigated"]), 1)
             mit = incident_ledger.query_incidents(status="mitigated", ledger_path=ledger)
-            self.assertEqual(len(mit), 2)
+            self.assertEqual(len(mit), 1)
 
     def test_friction_events_emit_deduplicated_upgrade_requests(self):
         with tempfile.TemporaryDirectory() as tmp:

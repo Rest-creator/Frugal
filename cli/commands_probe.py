@@ -218,3 +218,38 @@ def cmd_upgrades(args: argparse.Namespace) -> int:
         print(f"    {tui.style('>', tui.EMERALD)} frugal deploy {verdict['verdict_id']}")
     print()
     return 0 if verdict["verdict"] == "approved_for_human_review" else 1
+
+
+def cmd_igm_status(args: argparse.Namespace) -> int:
+    """Explicit `frugal igm status` wrapper (keeps IGM noise out of scan/verify)."""
+    ns = argparse.Namespace(
+        eval_request=None,
+        deterministic=False,
+        provider="auto",
+        candidates_dir=getattr(args, "candidates_dir", None),
+        json=bool(getattr(args, "json", False)),
+    )
+    return cmd_upgrades(ns)
+
+
+def cmd_igm_eval(args: argparse.Namespace) -> int:
+    """Explicit `frugal igm eval [<request_id>]` wrapper."""
+    candidates_dir = Path(args.candidates_dir) if getattr(args, "candidates_dir", None) else config.CANDIDATES_DIR
+    req_id = getattr(args, "request_id", None)
+    if not req_id:
+        upgrades = _load_open_upgrade_requests(candidates_dir=candidates_dir)
+        if not upgrades:
+            if getattr(args, "json", False):
+                print(json.dumps({"ok": True, "message": "No open UPGRADE_REQUEST items to evaluate."}, indent=2))
+            else:
+                print("No open UPGRADE_REQUEST items to evaluate.")
+            return 0
+        req_id = upgrades[0]["request_id"]
+    ns = argparse.Namespace(
+        eval_request=req_id,
+        deterministic=bool(getattr(args, "deterministic", False)),
+        provider=getattr(args, "provider", "auto"),
+        candidates_dir=str(candidates_dir),
+        json=bool(getattr(args, "json", False)),
+    )
+    return cmd_upgrades(ns)

@@ -181,8 +181,9 @@ def test_domain_security_report_agent_ready_structure_and_deduplication(tmp_path
 
     md = rep["path"].read_text(encoding="utf-8")
     assert rep["domain"] == "app.example.test"
-    assert rep["incident_count"] == 3
-    assert rep["open_count"] == 3
+    # Repeated missing_hsts across 2 routes collapses into 1 deduplicated incident (total: 2)
+    assert rep["incident_count"] == 2
+    assert rep["open_count"] == 2
     assert rep["snapshot_path"] is not None and rep["snapshot_path"].exists()
     assert "## 1. Executive Summary & Metadata" in md
     assert "## 2. Prioritized Patch Queue" in md
@@ -190,8 +191,7 @@ def test_domain_security_report_agent_ready_structure_and_deduplication(tmp_path
     assert "#### Evidence & Reproduction" in md
     assert "#### Root Cause & Impact" in md
     assert "#### Agent Remediation Spec" in md
-    assert "#### Verification Check" in md
+    assert "#### Verification Command" in md
     assert "**Do NOT break:**" in md
-    # Repeated missing_hsts across 2 routes grouped into 1 Detailed Finding section listing both routes
-    assert "missing_hsts (2 affected endpoint(s))" in md
-    assert "https://app.example.test/" in md and "https://app.example.test/api" in md
+    assert "`missing_hsts`" in md
+    assert "`/`, `/api`" in md

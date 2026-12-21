@@ -1,4 +1,13 @@
-"""Frugal — Unified Operator CLI entrypoint (`cli.main`)."""
+"""Frugal — Unified Operator CLI entrypoint (`cli.main`).
+
+Primary high-signal workflow:
+  frugal scan <target_url>          Scan, verify true positives, write security_report.md
+  frugal verify <incident_id>       Re-test one incident and transition OPEN -> MITIGATED
+  frugal verify --all               Re-test all open incidents and print FIXED / STILL OPEN diff
+  frugal report <target_url>        Print path to latest security_report.md (or --json)
+  frugal tui                        Launch the live real-time Textual cockpit
+  frugal igm status | eval          Explicit IGM self-improvement pipeline commands
+"""
 from __future__ import annotations
 
 import argparse
@@ -7,6 +16,7 @@ from pathlib import Path
 
 import frugal_tui as tui
 
+from .commands_arsenal import cmd_arsenal_list, cmd_arsenal_show
 from .commands_core import (
     cmd_approve,
     cmd_cycle,
@@ -19,13 +29,46 @@ from .commands_core import (
     cmd_rollback,
     cmd_status,
 )
-from .commands_arsenal import cmd_arsenal_list, cmd_arsenal_show
 from .commands_doctor import cmd_doctor
 from .commands_incidents import cmd_incidents
-from .commands_probe import cmd_probe_once, cmd_probe_start, cmd_probe_status, cmd_upgrades
+from .commands_probe import (
+    cmd_igm_eval,
+    cmd_igm_status,
+    cmd_probe_once,
+    cmd_probe_start,
+    cmd_probe_status,
+    cmd_upgrades,
+)
 from .commands_scan import cmd_scan
 from .commands_target import cmd_target_set, cmd_target_show, cmd_target_verify
+from .commands_verify import cmd_verify
 from .common import coverage_badge_text, load_report_data
+
+
+def cmd_tui(args: argparse.Namespace) -> int:
+    """Launch the interactive real-time TUI explicitly (`frugal tui`)."""
+    from .tui import run_tui
+
+    return run_tui(use_curses=bool(getattr(args, "curses", False)))
+
+
+def _print_cli_quickstart() -> int:
+    print()
+    print(f"  {tui.style('Frugal', f'1;{tui.CYAN}')}  —  High-signal security scan · verify · report")
+    print()
+    print(f"  {tui.style('Core workflow:', tui.WHITE_BOLD)}")
+    print(f"    {tui.style('frugal scan <target_url>', tui.EMERALD):<44} Scan, verify true positives & write security_report.md")
+    print(f"    {tui.style('frugal verify <INC-id>', tui.EMERALD):<44} Re-verify a single finding after patching")
+    print(f"    {tui.style('frugal verify --all', tui.EMERALD):<44} Re-verify all open incidents (FIXED / STILL OPEN diff)")
+    print(f"    {tui.style('frugal report <target_url>', tui.EMERALD):<44} Print latest security_report.md path (--json supported)")
+    print()
+    print(f"  {tui.style('Interactive & operations:', tui.WHITE_BOLD)}")
+    print(f"    {tui.style('frugal tui', tui.WHITE):<44} Launch live Textual cockpit")
+    print(f"    {tui.style('frugal target show | set', tui.WHITE):<44} Manage authorized fail-closed target scope")
+    print(f"    {tui.style('frugal igm status | eval', tui.WHITE):<44} Inspect or run IGM self-improvement pipeline")
+    print(f"    {tui.style('frugal doctor', tui.WHITE):<44} Check environment, Docker images & local AI CLIs")
+    print()
+    return 0
 
 
 def cmd_home(parser: argparse.ArgumentParser) -> int:
@@ -59,13 +102,13 @@ def cmd_home(parser: argparse.ArgumentParser) -> int:
     if choice == "incidents":
         return cmd_incidents(argparse.Namespace(status=None, severity=None, target=None, json=False, export_md=False, ledger=None, md_out=None))
     if choice == "scan":
-        return cmd_scan(argparse.Namespace(target_path=None, tools=None, provider="auto", no_auto_igm=False, no_emit=False, json=False))
+        return cmd_scan(argparse.Namespace(target_url=None, target_path=None, tools=None, provider="auto", no_auto_igm=True, no_emit=False, json=False, all=False, scope_file=None, ledger=None, report_dir=None))
     if choice == "providers":
         return cmd_providers(argparse.Namespace())
     if choice == "matrix":
         return cmd_matrix(argparse.Namespace(live_lab=False, json=False))
     if choice == "report":
-        return cmd_report(argparse.Namespace(json=False, no_write=False))
+        return cmd_report(argparse.Namespace(target_url=None, json=False, no_write=False, security=False, domain=None, report_dir=None, snapshot=False))
     if choice == "fix":
         return cmd_fix(argparse.Namespace(finding_id=None, generator="llm", provider="auto", model=None, max_attempts=3))
     if choice == "approve":
@@ -78,16 +121,77 @@ def cmd_home(parser: argparse.ArgumentParser) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="frugal",
-        description="Frugal — Active Loophole Discovery & Self-Learning Defensive CLI.",
+        description="Frugal — Action-First Security Scanner: scan -> verify -> report -> re-verify.",
     )
-    parser.add_argument("--repl", action="store_true", help="Launch line-oriented interactive REPL instead of TUI.")
-    parser.add_argument("--tui", action="store_true", help="Launch real-time Textual TUI (default in interactive terminals).")
+    parser.add_argument("--repl", action="store_true", help="Launch line-oriented interactive REPL.")
+    parser.add_argument("--tui", action="store_true", help="Launch real-time Textual TUI (alias for `frugal tui`).")
     parser.add_argument("--curses", action="store_true", help="Use legacy stdlib curses TUI instead of Textual.")
     parser.add_argument("--report-dir", default=None, help="Override base directory for domain security reports (default: ./reports).")
     parser.add_argument("--no-auto-report", action="store_true", help="Disable automatic security_report.md updates on findings/passes.")
     parser.add_argument("--report-update-mode", choices=("on_finding", "on_pass"), default=None, help="When to auto-update domain security_report.md.")
     sub = parser.add_subparsers(dest="command")
 
+    # ── Primary Action-First Workflow ───────────────────────────────────────
+    p_scan = sub.add_parser("scan", help="Scan a target URL (verified true positives + security_report.md) or local repo.")
+    p_scan.add_argument("target_url", nargs="?", default=None, help="Target URL or domain (e.g. https://example.com).")
+    p_scan.add_argument("--target", dest="target_path", default=None, help="Alternative flag for target URL, directory, or file.")
+    p_scan.add_argument("--all", action="store_true", help="Include suppressed soft-404 / signature-mismatch false positives in output.")
+    p_scan.add_argument("--tools", default=None, help="Legacy mode: comma-separated tool IDs (or 'all').")
+    p_scan.add_argument("--provider", default="auto", help="LLM provider for legacy self-audit mode.")
+    p_scan.add_argument("--auto-igm", action="store_true", help="Opt-in inline IGM+IEM during legacy self-audit scan.")
+    p_scan.add_argument("--no-auto-igm", action="store_true", help="Skip inline IGM+IEM (default).")
+    p_scan.add_argument("--no-emit", action="store_true", help="Do not write FINDING-*.md files in legacy mode.")
+    p_scan.add_argument("--scope-file", default=None, help="Override path to scope.json.")
+    p_scan.add_argument("--ledger", default=None, help="Override path to incidents.jsonl.")
+    p_scan.add_argument("--report-dir", default=None, help="Override base directory for security_report.md.")
+    p_scan.add_argument("--json", action="store_true", help="Output structured JSON.")
+    p_scan.set_defaults(func=cmd_scan)
+
+    p_ver = sub.add_parser("verify", help="Re-verify one incident ID or all open incidents after patching.")
+    p_ver.add_argument("incident_id", nargs="?", default=None, help="Incident ID (e.g. INC-a1b2c3d4e5f6) to re-test.")
+    p_ver.add_argument("--all", action="store_true", help="Re-check all currently OPEN incidents and print FIXED / STILL OPEN diff.")
+    p_ver.add_argument("--include-mitigated", action="store_true", help="With --all, also re-check MITIGATED incidents for regressions.")
+    p_ver.add_argument("--target", default=None, help="Filter --all verification to one target URL.")
+    p_ver.add_argument("--scope-file", default=None, help="Override path to scope.json.")
+    p_ver.add_argument("--ledger", default=None, help="Override path to incidents.jsonl.")
+    p_ver.add_argument("--report-dir", default=None, help="Override base directory for security_report.md.")
+    p_ver.add_argument("--json", action="store_true", help="Output structured JSON.")
+    p_ver.set_defaults(func=cmd_verify)
+
+    p_rep = sub.add_parser("report", help="Print path to latest security_report.md (or generate loophole summary).")
+    p_rep.add_argument("target_url", nargs="?", default=None, help="Target URL or domain (prints path to security_report.md).")
+    p_rep.add_argument("--json", action="store_true", help="Output structured JSON (for scripting / coding agents).")
+    p_rep.add_argument("--no-write", action="store_true", help="Skip writing legacy loophole_summary.*.")
+    p_rep.add_argument("--security", action="store_true", help="Generate/export the agent-ready domain security_report.md.")
+    p_rep.add_argument("--domain", default=None, help="Target domain/URL for security_report.md.")
+    p_rep.add_argument("--report-dir", default=None, help="Override base report directory.")
+    p_rep.add_argument("--ledger", default=None, help="Override path to incidents.jsonl.")
+    p_rep.add_argument("--scope-file", default=None, help="Override path to scope.json.")
+    p_rep.add_argument("--snapshot", action="store_true", help="Also write a timestamped snapshot copy.")
+    p_rep.set_defaults(func=cmd_report)
+
+    p_tui = sub.add_parser("tui", help="Launch Frugal's live real-time Textual cockpit.")
+    p_tui.add_argument("--curses", action="store_true", help="Use legacy stdlib curses TUI instead of Textual.")
+    p_tui.set_defaults(func=cmd_tui)
+
+    # ── Explicit IGM Self-Improvement Commands (muted from default scan/verify) ──
+    p_igm = sub.add_parser("igm", help="Inspect or run the IGM self-improvement pipeline explicitly.")
+    igm_sub = p_igm.add_subparsers(dest="igm_action", required=True)
+
+    p_igm_st = igm_sub.add_parser("status", help="Show pending UPGRADE_REQUEST items.")
+    p_igm_st.add_argument("--candidates-dir", default=None, help="Override candidates/ directory.")
+    p_igm_st.add_argument("--json", action="store_true", help="Output raw JSON.")
+    p_igm_st.set_defaults(func=cmd_igm_status)
+
+    p_igm_ev = igm_sub.add_parser("eval", help="Generate & evaluate an IGM upgrade request through the 4-gate IEM harness.")
+    p_igm_ev.add_argument("request_id", nargs="?", default=None, help="UPGRADE_REQUEST-<id> (defaults to oldest open request).")
+    p_igm_ev.add_argument("--deterministic", action="store_true", help="Use offline deterministic IGM generator.")
+    p_igm_ev.add_argument("--provider", default="auto", help="LLM provider: auto|claude|codex|agy|anthropic_api.")
+    p_igm_ev.add_argument("--candidates-dir", default=None, help="Override candidates/ directory.")
+    p_igm_ev.add_argument("--json", action="store_true", help="Output raw JSON.")
+    p_igm_ev.set_defaults(func=cmd_igm_eval)
+
+    # ── Scope, Ledger, Diagnostics & Advanced Commands ──────────────────────
     sub.add_parser("status", help="Show coverage, open loopholes, pending approvals, and ready providers.").set_defaults(func=cmd_status)
     p_doc = sub.add_parser("doctor", help="Verify Docker sandbox, /sandbox/out permissions, UPG-SAFETY-001 hashes, and scanners.")
     p_doc.add_argument("--json", action="store_true", help="Output raw JSON.")
@@ -179,31 +283,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_a_show.add_argument("--json", action="store_true", help="Output raw JSON.")
     p_a_show.set_defaults(func=cmd_arsenal_show)
 
-    p_upg = sub.add_parser("upgrades", help="Inspect pending UPGRADE_REQUEST items and run IGM + 4-gate IEM evaluation.")
+    p_upg = sub.add_parser("upgrades", help="Alias for `frugal igm` — inspect/evaluate pending UPGRADE_REQUEST items.")
     p_upg.add_argument("--eval", dest="eval_request", default=None, help="UPGRADE_REQUEST-<id> to generate & evaluate.")
     p_upg.add_argument("--deterministic", action="store_true", help="Use offline deterministic IGM generator.")
     p_upg.add_argument("--provider", default="auto", help="LLM provider: auto|claude|codex|agy|anthropic_api.")
     p_upg.add_argument("--candidates-dir", default=None, help="Override candidates/ directory.")
     p_upg.add_argument("--json", action="store_true", help="Output raw JSON.")
     p_upg.set_defaults(func=cmd_upgrades)
-
-    p_scan = sub.add_parser("scan", help="Interactive tool-by-tool security scan with self-audit & auto-IGM.")
-    p_scan.add_argument("--target", dest="target_path", default=None, help="Target directory, file, or URL to scan.")
-    p_scan.add_argument("--tools", default=None, help="Comma-separated tool IDs (or 'all').")
-    p_scan.add_argument("--provider", default="auto", help="LLM provider: auto|claude|codex|agy|anthropic_api.")
-    p_scan.add_argument("--no-auto-igm", action="store_true", help="Skip automatic inline IGM+IEM.")
-    p_scan.add_argument("--no-emit", action="store_true", help="Do not write FINDING-*.md files.")
-    p_scan.add_argument("--json", action="store_true", help="Output raw JSON summary.")
-    p_scan.set_defaults(func=cmd_scan)
-
-    p_rep = sub.add_parser("report", help="Print and save loophole & agent-ready domain security reports.")
-    p_rep.add_argument("--json", action="store_true", help="Output raw JSON.")
-    p_rep.add_argument("--no-write", action="store_true", help="Skip writing reports/loophole_summary.*.")
-    p_rep.add_argument("--security", action="store_true", help="Generate/export the agent-ready domain security_report.md.")
-    p_rep.add_argument("--domain", default=None, help="Target domain/URL for security_report.md.")
-    p_rep.add_argument("--report-dir", default=None, help="Override base report directory.")
-    p_rep.add_argument("--snapshot", action="store_true", help="Also write a timestamped snapshot copy.")
-    p_rep.set_defaults(func=cmd_report)
 
     p_fix = sub.add_parser("fix", help="Generate and evaluate a fix for one finding.")
     p_fix.add_argument("finding_id", nargs="?", default=None)
@@ -262,9 +348,15 @@ def main(argv: list[str] | None = None) -> int:
             from .repl import run_session
 
             return run_session()
-        from .tui import run_tui
+        if getattr(args, "tui", False) or getattr(args, "curses", False):
+            from .tui import run_tui
 
-        return run_tui(use_curses=bool(getattr(args, "curses", False)))
+            return run_tui(use_curses=bool(getattr(args, "curses", False)))
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            from .repl.session import run_session
+
+            return run_session()
+        return _print_cli_quickstart()
     return int(args.func(args))
 
 

@@ -134,12 +134,17 @@ def cmd_status(_args: argparse.Namespace) -> int:
 
 
 def cmd_report(args: argparse.Namespace) -> int:
-    if getattr(args, "security", False) or getattr(args, "domain", None) or getattr(args, "snapshot", False):
+    target_url = getattr(args, "target_url", None) or getattr(args, "domain", None)
+    if target_url or getattr(args, "security", False) or getattr(args, "snapshot", False):
         from reporter import security_report  # noqa: E402
 
         rep_dir = Path(args.report_dir) if getattr(args, "report_dir", None) else config.REPORT_DIR
+        ledger_path = Path(args.ledger) if getattr(args, "ledger", None) else config.INCIDENTS_LEDGER_FILE
+        scope_path = Path(args.scope_file) if getattr(args, "scope_file", None) else config.SCOPE_FILE
         rep = security_report.generate_domain_security_report(
-            getattr(args, "domain", None),
+            target_url,
+            ledger_path=ledger_path,
+            scope_path=scope_path,
             report_dir=rep_dir,
             snapshot=bool(getattr(args, "snapshot", False)),
         )
@@ -147,12 +152,16 @@ def cmd_report(args: argparse.Namespace) -> int:
             out = {k: (str(v) if isinstance(v, Path) else v) for k, v in rep.items()}
             print(json.dumps(out, indent=2))
             return 0
-        section_header(f"Agent-Ready Security Report  ·  {rep['domain']}")
-        print(f"  Path      : {rep['path']}")
+        sev = rep.get("severity_counts") or {}
+        print(rep["path"])
         if rep.get("snapshot_path"):
-            print(f"  Snapshot  : {rep['snapshot_path']}")
-        print(f"  Incidents : {rep['incident_count']} total ({rep['open_count']} open, {rep['mitigated_count']} mitigated)")
-        print()
+            print(f"Snapshot: {rep['snapshot_path']}")
+        print(
+            f"Summary ({rep['domain']}): {rep['open_count']} open "
+            f"(CRIT:{sev.get('critical', 0)} HIGH:{sev.get('high', 0)} "
+            f"MED:{sev.get('medium', 0)} LOW:{sev.get('low', 0)}) · "
+            f"{rep['mitigated_count']} mitigated"
+        )
         return 0
 
     cmd = [sys.executable, str(ROOT / "reporter" / "loophole_report.py")]

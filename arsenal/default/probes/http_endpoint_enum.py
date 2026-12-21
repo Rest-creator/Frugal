@@ -4,31 +4,32 @@
 Adheres to Frugal's V1 probe CLI & JSONL output contract:
   python3 http_endpoint_enum.py --target <url> --profile <json> --out <jsonl>
 
-Probes a bounded set of common sensitive/diagnostic paths within rate, jitter,
-and duration caps. Emits one JSON object per line to `--out`:
-  - type="finding"  : exposed sensitive path or misconfiguration
-  - type="surface"  : live reachable endpoint discovered (feeds downstream chains)
-  - type="friction" : WAF 403, rate-limit 429, auth barrier 401, or inconclusive error
-  - type="health"   : per-probe latency & HTTP status telemetry for circuit breaker
+Includes built-in soft-404 baseline detection (`/<uuid>-frugal-check`),
+structural signature verification for sensitive paths (`/.env`, `/.git/HEAD`,
+`/swagger.json`, `/admin`), and immediate secret redaction so SPA catch-all
+200 OK pages never create false-positive incidents.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import random
+import re
 import sys
 import time
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 from urllib.parse import urljoin
 
 PROBE_META = {
     "id": "http_endpoint_enum",
     "kind": "probe",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "target_types": ["url"],
-    "description": "Probes common sensitive/diagnostic HTTP endpoints within rate & jitter caps.",
+    "description": "Probes common sensitive/diagnostic HTTP endpoints with soft-404 verification & secret redaction.",
     "angle_summary": "paths=/,.env,/.git/HEAD,/admin,/api,/health,/robots.txt,/swagger.json; methods=GET",
 }
 
@@ -45,6 +46,35 @@ DEFAULT_PATHS = [
 
 SENSITIVE_PATHS = {"/.env", "/.git/HEAD", "/swagger.json", "/admin"}
 
+_ENV_ASSIGN_RE = re.compile(r"^(\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]{1,63}\s*=\s*)(.+)$", re.MULTILINE)
+_ENV_LINE_RE = re.compile(r"^\s*(?:export\s+)?[A-Z][A-Z0-9_]{1,63}\s*=\s*\S+")
+_GIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+_HTML_RE = re.compile(r"(?i)^\s*(?:<!doctype\s+html|<html\b|<head\b|<body\b)")
+_WS_RE = re.compile(r"\s+")
+_BEARER_RE = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}")
+
+
+def _redact(text: str) -> str:
+    out = _ENV_ASSIGN_RE.sub(r"\1[REDACTED]", text or "")
+    out = _BEARER_RE.sub(r"\1 [REDACTED]", out)
+    return out
+
+
+def _norm_ct(headers: dict) -> str:
+    for k, v in headers.items():
+        if str(k).lower() == "content-type":
+            return str(v).split(";", 1)[0].strip().lower()
+    return ""
+
+
+def _body_hash(body: str, *strip_tokens: str) -> str:
+    s = body or ""
+    for tok in strip_tokens:
+        if tok:
+            s = s.replace(tok, "").replace(tok.lstrip("/"), "")
+    s = _WS_RE.sub(" ", s).strip()
+    return hashlib.sha256(s.encode("utf-8", errors="replace")).hexdigest() if s else ""
+
 
 def _load_profile(profile_arg: str | None) -> dict:
     if not profile_arg:
@@ -60,11 +90,11 @@ def _probe_url(url: str, method: str, headers: dict[str, str], timeout_s: float)
     start = time.monotonic()
     try:
         with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-            body = resp.read(512).decode("utf-8", errors="replace")
+            body = resp.read(16384).decode("utf-8", errors="replace")
             elapsed_ms = int((time.monotonic() - start) * 1000)
             return resp.status, elapsed_ms, body, dict(resp.headers.items())
     except urllib.error.HTTPError as err:
-        body = err.read(512).decode("utf-8", errors="replace") if err.fp else ""
+        body = err.read(16384).decode("utf-8", errors="replace") if err.fp else ""
         elapsed_ms = int((time.monotonic() - start) * 1000)
         return int(err.code), elapsed_ms, body, dict(err.headers.items())
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
@@ -72,11 +102,64 @@ def _probe_url(url: str, method: str, headers: dict[str, str], timeout_s: float)
         return 0, elapsed_ms, str(exc), {}
 
 
+def _is_soft404(status: int, ct: str, body: str, rel_path: str, baseline: dict) -> bool:
+    b_status = baseline["status"]
+    if b_status == 0 or b_status >= 400 or status != b_status:
+        return False
+    h = _body_hash(body, rel_path)
+    if h and baseline["hash"] and h == baseline["hash"]:
+        return True
+    if ct and ct == baseline["ct"] and (baseline["is_html"] or bool(_HTML_RE.search(body))):
+        tol = max(64, int(baseline["len"] * 0.05))
+        if abs(len(body) - baseline["len"]) <= tol:
+            return True
+    return False
+
+
+def _verify_sensitive(rel_path: str, status: int, ct: str, body: str, baseline: dict) -> tuple[bool, str, str, str]:
+    """Return `(is_confirmed, rule_id, severity, redacted_reason_snippet)`."""
+    if _is_soft404(status, ct, body, rel_path, baseline):
+        return False, "sensitive_endpoint_exposure", "medium", "FALSE_POSITIVE: matches soft-404 baseline"
+    is_html = ct == "text/html" or bool(_HTML_RE.search(body))
+
+    if rel_path == "/.git/HEAD":
+        first = next((ln.strip() for ln in body.splitlines() if ln.strip()), "")
+        if not is_html and (first.startswith("ref:") or bool(_GIT_SHA_RE.match(first))):
+            return True, "exposed_git_head", "critical", _redact(f"HTTP {status} on /.git/HEAD: {first[:140]}")
+        return False, "exposed_git_head", "critical", "FALSE_POSITIVE: missing Git ref: signature"
+
+    if rel_path == "/.env":
+        if not is_html:
+            env_lines = [ln.strip() for ln in body.splitlines() if _ENV_LINE_RE.match(ln)]
+            if env_lines:
+                redacted = "; ".join(_redact(ln) for ln in env_lines[:5])
+                return True, "exposed_env", "critical", f"HTTP {status} on /.env: {redacted[:200]}"
+        return False, "exposed_env", "critical", "FALSE_POSITIVE: no KEY=VALUE .env signature"
+
+    if rel_path == "/swagger.json":
+        try:
+            doc = json.loads(body)
+        except json.JSONDecodeError:
+            doc = None
+        if isinstance(doc, dict) and any(k in doc for k in ("openapi", "swagger", "paths")):
+            return True, "exposed_swagger", "medium", f"HTTP {status} on /swagger.json: OpenAPI/Swagger schema exposed"
+        return False, "exposed_swagger", "medium", "FALSE_POSITIVE: not valid OpenAPI/Swagger JSON"
+
+    if rel_path == "/admin":
+        low = body.lower()
+        markers = ("admin", "dashboard", "sign in", "login", "django", "console", "panel")
+        if body.strip() and (any(m in low for m in markers) or not is_html):
+            return True, "exposed_admin", "medium", _redact(f"HTTP {status} on /admin: {_WS_RE.sub(' ', body[:160])}")
+        return False, "exposed_admin", "medium", "FALSE_POSITIVE: no distinct admin signature"
+
+    return True, "sensitive_endpoint_exposure", "medium", _redact(f"HTTP {status} on {rel_path}: {body[:160]}")
+
+
 def run_probe(target: str, profile: dict, out_path: Path) -> int:
     angle = profile.get("angle", profile)
     paths = angle.get("paths") or DEFAULT_PATHS
     methods = angle.get("methods") or ["GET"]
-    headers = {"User-Agent": "FrugalProbe/1.0"}
+    headers = {"User-Agent": "FrugalProbe/1.1"}
     headers.update(angle.get("headers") or {})
     max_rps = float(angle.get("max_rps") or 5.0)
     min_interval = 1.0 / max(max_rps, 0.1)
@@ -88,12 +171,32 @@ def run_probe(target: str, profile: dict, out_path: Path) -> int:
     started = time.monotonic()
     base = target.rstrip("/") + "/"
 
+    # Capture randomized soft-404 control baseline once
+    ctrl_tok = f"{uuid.uuid4().hex}-frugal-check"
+    ctrl_status, ctrl_ms, ctrl_body, ctrl_hdrs = _probe_url(urljoin(base, ctrl_tok), "GET", headers, timeout_s)
+    ctrl_ct = _norm_ct(ctrl_hdrs)
+    baseline = {
+        "status": ctrl_status,
+        "ct": ctrl_ct,
+        "len": len(ctrl_body),
+        "hash": _body_hash(ctrl_body, ctrl_tok),
+        "is_html": ctrl_ct == "text/html" or bool(_HTML_RE.search(ctrl_body)),
+    }
+    events.append({
+        "type": "health",
+        "url": urljoin(base, ctrl_tok),
+        "method": "GET",
+        "status_code": ctrl_status,
+        "latency_ms": ctrl_ms,
+    })
+
     for rel_path in paths:
         for method in methods:
             if (time.monotonic() - started) >= max_duration_s:
                 break
             url = urljoin(base, rel_path.lstrip("/"))
             status, latency_ms, body, resp_headers = _probe_url(url, method, headers, timeout_s)
+            ct = _norm_ct(resp_headers)
             events.append({
                 "type": "health",
                 "url": url,
@@ -139,24 +242,28 @@ def run_probe(target: str, profile: dict, out_path: Path) -> int:
                     "suggested_upgrade_kind": "probe_script",
                 })
             elif 200 <= status < 300:
-                events.append({
-                    "type": "surface",
-                    "url": url,
-                    "path": rel_path,
-                    "status_code": status,
-                })
-                if rel_path in SENSITIVE_PATHS:
-                    sev = "critical" if rel_path in {"/.env", "/.git/HEAD"} else "medium"
+                if rel_path == "/" or not _is_soft404(status, ct, body, rel_path, baseline):
                     events.append({
-                        "type": "finding",
-                        "vuln_class": "sensitive_endpoint_exposure",
-                        "title": f"Sensitive endpoint accessible ({rel_path})",
-                        "severity": sev,
-                        "location": url,
-                        "tool_id": "http_endpoint_enum",
-                        "evidence": {"snippet": f"HTTP {status} on {method} {url}: {body[:200]}", "artifact": str(out_path)},
-                        "remediation": f"Restrict public access to {rel_path} at the reverse proxy or application layer.",
+                        "type": "surface",
+                        "url": url,
+                        "path": rel_path,
+                        "status_code": status,
                     })
+                if rel_path in SENSITIVE_PATHS:
+                    confirmed, rule_id, sev, detail = _verify_sensitive(rel_path, status, ct, body, baseline)
+                    if confirmed:
+                        events.append({
+                            "type": "finding",
+                            "vuln_class": rule_id,
+                            "title": f"Sensitive endpoint accessible ({rel_path})",
+                            "severity": sev,
+                            "location": url,
+                            "affected_paths": [rel_path],
+                            "tool_id": "http_endpoint_enum",
+                            "verdict": "CONFIRMED",
+                            "evidence": {"snippet": detail, "artifact": str(out_path)},
+                            "remediation": f"Restrict public access to {rel_path} at the reverse proxy or application layer.",
+                        })
 
             extra_jitter = random.uniform(jitter_ms[0], jitter_ms[1]) / 1000.0 if len(jitter_ms) == 2 else 0.0
             sleep_s = max(min_interval, extra_jitter)

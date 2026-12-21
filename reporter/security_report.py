@@ -5,14 +5,13 @@ Produces a clean, deduplicated, patch-ready Markdown report at:
 
 Structured so human engineers and coding agents (Claude Code, Cursor, Codex, etc.)
 can feed the file straight into a patch workflow:
-  1. Executive Summary & Metadata (domain, cycle count, scope, severity counts)
-  2. Prioritized Patch Queue Table (sorted OPEN first, CRITICAL -> LOW)
-  3. Detailed Findings grouped cleanly by `(vuln_class, status)` with:
-     - Metadata (Incident IDs, Severity, Status, First/Last Seen, Tool, Endpoints)
-     - Evidence & Reproduction (sanitized curl command + captured probe snippet)
-     - Root Cause & Impact
-     - Agent Remediation Spec (concrete config/code changes + Do-NOT-break guardrails)
-     - Verification Check (exact curl/grep assertion + Frugal re-probe command)
+  1. Executive Summary & Metadata (domain, scan timestamp, scope, severity counts)
+  2. Prioritized Patch Queue Table (`ID`, `Severity`, `Rule`, `Affected Paths`, `Status`)
+  3. Detailed Findings (one deduplicated block per incident):
+     - Sanitized/redacted evidence snippet
+     - Root cause & impact
+     - Concrete agent remediation steps
+     - Single verification command (`frugal verify <INC-id>`)
 """
 from __future__ import annotations
 
@@ -22,7 +21,7 @@ import time
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -31,6 +30,7 @@ if str(ROOT) not in sys.path:
 import config  # noqa: E402
 import scope  # noqa: E402
 from orchestrator import probe_loop  # noqa: E402
+from prober.verifier import redact_secrets  # noqa: E402
 from reporter import incident_ledger  # noqa: E402
 
 _SAFE_DOMAIN_RE = re.compile(r"[^a-zA-Z0-9._-]+")
@@ -63,10 +63,35 @@ def domain_report_path(target_or_domain: str | None, report_dir: Path | None = N
     return Path(base) / sanitize_domain(target_or_domain) / "security_report.md"
 
 
-def _guidance_for_finding(vuln_class: str, endpoints: list[str], sample_rec: dict[str, Any]) -> dict[str, str]:
-    """Return concrete, actionable Root Cause, Agent Remediation Spec, and Verification Check."""
+def _incident_paths(rec: dict[str, Any]) -> list[str]:
+    paths: list[str] = []
+    raw = rec.get("affected_paths")
+    if isinstance(raw, list):
+        for p in raw:
+            ps = str(p).strip()
+            if ps:
+                if "://" in ps:
+                    ps = urlparse(ps).path or "/"
+                if not ps.startswith("/"):
+                    ps = "/" + ps
+                if ps not in paths:
+                    paths.append(ps)
+    if not paths:
+        loc = str(rec.get("location") or "").strip()
+        if "://" in loc:
+            paths.append(urlparse(loc).path or "/")
+        elif loc:
+            paths.append(loc if loc.startswith("/") else f"/{loc}")
+        else:
+            paths.append("/")
+    return paths
+
+
+def _guidance_for_finding(vuln_class: str, target_origin: str, paths: list[str], sample_rec: dict[str, Any]) -> dict[str, str]:
+    """Return concrete Root Cause, Agent Remediation Spec, and single Verification Check."""
     vc = vuln_class.lower().strip()
-    primary_ep = endpoints[0] if endpoints else str(sample_rec.get("target") or "https://target")
+    first_path = paths[0] if paths else "/"
+    primary_ep = urljoin(target_origin.rstrip("/") + "/", first_path.lstrip("/")) if target_origin else first_path
     custom_rem = str(sample_rec.get("remediation") or "").strip()
 
     if "hsts" in vc or "strict-transport-security" in vc:
@@ -74,16 +99,16 @@ def _guidance_for_finding(vuln_class: str, endpoints: list[str], sample_rec: dic
             "repro_cmd": f"curl -sI {primary_ep}",
             "root_cause": (
                 "HTTPS responses omit the `Strict-Transport-Security` (HSTS) header. "
-                "Without HSTS, browsers may permit initial plain-HTTP requests that are vulnerable "
+                "Without HSTS, browsers may allow initial plain-HTTP requests that are vulnerable "
                 "to SSL-stripping / man-in-the-middle downgrade attacks."
             ),
             "remediation_spec": (
                 "- Add `Strict-Transport-Security: max-age=31536000; includeSubDomains` at the edge reverse proxy "
-                "(Nginx `add_header Strict-Transport-Security \"max-age=31536000; includeSubDomains\" always;`, "
-                "Caddy `header Strict-Transport-Security \"max-age=31536000; includeSubDomains\"`, or app security middleware).\n"
+                "(Nginx: `add_header Strict-Transport-Security \"max-age=31536000; includeSubDomains\" always;`, "
+                "Caddy: `header Strict-Transport-Security \"max-age=31536000; includeSubDomains\"`, or app middleware).\n"
                 "- Ensure HTTP (`:80`) permanently redirects (`301`/`308`) to HTTPS (`:443`) before emitting HSTS.\n"
-                "- **Do NOT break:** Verify all subdomains serve valid TLS certificates before adding `includeSubDomains` or `preload`; "
-                "do not emit HSTS on plain HTTP responses."
+                "- **Do NOT break:** Confirm all subdomains serve valid TLS certificates before enabling `includeSubDomains` or `preload`; "
+                "never emit HSTS on plain HTTP responses."
             ),
             "verify_cmd": f"curl -sI {primary_ep} | grep -i '^strict-transport-security:'",
         }
@@ -92,48 +117,45 @@ def _guidance_for_finding(vuln_class: str, endpoints: list[str], sample_rec: dic
         return {
             "repro_cmd": f"curl -sI {primary_ep}",
             "root_cause": (
-                "HTTP responses omit `Content-Security-Policy`, allowing arbitrary inline scripts, third-party script loads, "
-                "or cross-origin framing if an XSS or clickjacking vector is introduced."
+                "HTTP responses omit `Content-Security-Policy`, increasing exposure to XSS script injection, "
+                "unauthorized third-party asset loading, and clickjacking."
             ),
             "remediation_spec": (
-                "- Add a baseline `Content-Security-Policy` header at the reverse proxy or application response middleware, e.g.:\n"
+                "- Add a baseline `Content-Security-Policy` header at the reverse proxy or response middleware:\n"
                 "  `Content-Security-Policy: default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self';`\n"
-                "- Deploy first with `Content-Security-Policy-Report-Only` if the frontend loads third-party analytics/fonts/CDNs, then enforce.\n"
-                "- **Do NOT break:** Explicitly allowlist required API origins (`connect-src`) and CDN/font hosts (`script-src`, `style-src`, `font-src`) used by the app."
+                "- Roll out with `Content-Security-Policy-Report-Only` first if third-party scripts/fonts/APIs are used, then enforce.\n"
+                "- **Do NOT break:** Explicitly allowlist legitimate API origins (`connect-src`) and font/CDN hosts (`script-src`, `style-src`, `font-src`)."
             ),
             "verify_cmd": f"curl -sI {primary_ep} | grep -i '^content-security-policy:'",
         }
 
-    if "sensitive_endpoint_exposure" in vc:
-        paths = [urlparse(ep).path or "/" for ep in endpoints]
-        has_env_or_git = any(p in ("/.env", "/.git/HEAD") or "/.git" in p for p in paths)
-        if has_env_or_git:
-            return {
-                "repro_cmd": f"curl -sSi {primary_ep} | head -n 25",
-                "root_cause": (
-                    f"Sensitive filesystem/configuration path(s) ({', '.join(paths)}) returned HTTP 2xx. "
-                    "Public access to `.env` or `.git/` exposes secrets, API tokens, database credentials, or full source history "
-                    "(or an SPA catch-all fallback is returning `200 OK` HTML instead of `404`/`403` for dotfiles)."
-                ),
-                "remediation_spec": (
-                    "- Add an explicit deny rule at the reverse proxy / web server BEFORE any SPA fallback or static file handler:\n"
-                    "  - **Nginx:** `location ~ /\\.(?!well-known) { deny all; return 404; }`\n"
-                    "  - **Caddy:** `@dotfiles path_regexp ^/\\.(?!well-known)` + `respond @dotfiles 404`\n"
-                    "- Remove any `.env`, `.git/`, or backup files from the webroot/container image, and rotate any exposed secrets immediately if real file contents were served.\n"
-                    "- **Do NOT break:** Keep `/.well-known/*` accessible for ACME/TLS certificate renewals and security.txt."
-                ),
-                "verify_cmd": f"curl -s -o /dev/null -w '%{{http_code}}\\n' {primary_ep}  # expect 403 or 404",
-            }
+    if vc in {"exposed_env", "exposed_git_head"} or ("sensitive_endpoint_exposure" in vc and any(p in ("/.env", "/.git/HEAD") or "/.git" in p for p in paths)):
         return {
-            "repro_cmd": f"curl -sSi {primary_ep} | head -n 25",
+            "repro_cmd": f"curl -sSi {primary_ep} | head -n 20",
             "root_cause": (
-                f"Sensitive administrative or API documentation endpoint(s) ({', '.join(paths)}) responded with HTTP 2xx without an authentication gate "
-                "(or an SPA catch-all returned HTTP 200 for unknown routes)."
+                f"Sensitive dotfile/repository path(s) ({', '.join(paths)}) returned verified sensitive content over HTTP 2xx. "
+                "Public access to `.env` or `.git/` exposes secrets, API keys, database credentials, or source history."
             ),
             "remediation_spec": (
-                "- Require authentication/RBAC or VPN/IP allowlisting on `/admin` and disable public `/swagger.json` / OpenAPI docs in production environments.\n"
-                "- If this is an SPA catch-all returning `200 OK` on unknown paths, return HTTP `404` for unmapped sensitive/API paths so scanners and clients receive accurate status codes.\n"
-                "- **Do NOT break:** Preserve authenticated operator access to admin routes and legitimate frontend client-side routes."
+                "- Block dotfiles at the reverse proxy BEFORE any static handler or SPA fallback:\n"
+                "  - **Nginx:** `location ~ /\\.(?!well-known) { deny all; return 404; }`\n"
+                "  - **Caddy:** `@dotfiles path_regexp ^/\\.(?!well-known)` + `respond @dotfiles 404`\n"
+                "- Remove `.env` / `.git/` from the webroot and container image, and rotate all exposed secrets immediately.\n"
+                "- **Do NOT break:** Preserve `/.well-known/*` for ACME certificate renewals and security.txt."
+            ),
+            "verify_cmd": f"curl -s -o /dev/null -w '%{{http_code}}\\n' {primary_ep}  # expect 403 or 404",
+        }
+
+    if vc in {"exposed_swagger", "exposed_admin", "sensitive_endpoint_exposure"}:
+        return {
+            "repro_cmd": f"curl -sSi {primary_ep} | head -n 20",
+            "root_cause": (
+                f"Sensitive administrative or API documentation endpoint(s) ({', '.join(paths)}) returned verified HTTP 2xx content without authentication."
+            ),
+            "remediation_spec": (
+                "- Gate `/admin` behind authentication/RBAC and VPN or IP allowlisting.\n"
+                "- Disable public `/swagger.json` / OpenAPI documentation endpoints in production.\n"
+                "- **Do NOT break:** Keep authenticated operator access and legitimate public API routes functional."
             ),
             "verify_cmd": f"curl -s -o /dev/null -w '%{{http_code}}\\n' {primary_ep}  # expect 401, 403, or 404",
         }
@@ -142,13 +164,13 @@ def _guidance_for_finding(vuln_class: str, endpoints: list[str], sample_rec: dic
         return {
             "repro_cmd": f"curl -sI -H 'Origin: https://evil.example' {primary_ep}",
             "root_cause": (
-                "Cross-Origin Resource Sharing (CORS) reflects arbitrary origins or combines wildcard `*` with `Access-Control-Allow-Credentials: true`, "
-                "allowing untrusted websites to read authenticated API responses."
+                "Cross-Origin Resource Sharing (CORS) reflects arbitrary origins or pairs wildcard `*` with "
+                "`Access-Control-Allow-Credentials: true`, letting untrusted sites read authenticated responses."
             ),
             "remediation_spec": (
-                "- Replace wildcard/reflected `Access-Control-Allow-Origin` with an explicit allowlist of trusted frontend origins.\n"
-                "- Never emit `Access-Control-Allow-Credentials: true` unless the request `Origin` matches the strict allowlist.\n"
-                "- **Do NOT break:** Include all legitimate production and staging web origins in the allowlist and preserve `Vary: Origin`."
+                "- Replace wildcard/reflected `Access-Control-Allow-Origin` with an explicit allowlist of trusted origins.\n"
+                "- Never emit `Access-Control-Allow-Credentials: true` unless the request `Origin` matches the allowlist.\n"
+                "- **Do NOT break:** Include all legitimate production/staging web origins and keep `Vary: Origin`."
             ),
             "verify_cmd": f"curl -sI -H 'Origin: https://evil.example' {primary_ep} | grep -i '^access-control-allow-'  # expect empty",
         }
@@ -156,10 +178,10 @@ def _guidance_for_finding(vuln_class: str, endpoints: list[str], sample_rec: dic
     if "x_frame" in vc or "clickjack" in vc:
         return {
             "repro_cmd": f"curl -sI {primary_ep}",
-            "root_cause": "Responses omit `X-Frame-Options` and CSP `frame-ancestors`, permitting clickjacking via third-party iframes.",
+            "root_cause": "Responses omit `X-Frame-Options` and CSP `frame-ancestors`, permitting clickjacking via cross-origin iframes.",
             "remediation_spec": (
-                "- Add `X-Frame-Options: DENY` (or `SAMEORIGIN`) and `Content-Security-Policy: frame-ancestors 'none'` at the edge proxy.\n"
-                "- **Do NOT break:** Use `SAMEORIGIN` or explicit origin allowlists if legitimate same-site or partner embeds exist."
+                "- Add `X-Frame-Options: DENY` (or `SAMEORIGIN`) and `Content-Security-Policy: frame-ancestors 'self'` at the edge proxy.\n"
+                "- **Do NOT break:** Use `SAMEORIGIN` or explicit origin allowlists if legitimate same-site embeds exist."
             ),
             "verify_cmd": f"curl -sI {primary_ep} | grep -iE '^(x-frame-options|content-security-policy):'",
         }
@@ -167,7 +189,7 @@ def _guidance_for_finding(vuln_class: str, endpoints: list[str], sample_rec: dic
     if "x_content_type" in vc or "nosniff" in vc:
         return {
             "repro_cmd": f"curl -sI {primary_ep}",
-            "root_cause": "Responses omit `X-Content-Type-Options: nosniff`, allowing browsers to MIME-sniff uploaded or ambiguous content.",
+            "root_cause": "Responses omit `X-Content-Type-Options: nosniff`, allowing browsers to MIME-sniff ambiguous content.",
             "remediation_spec": (
                 "- Add `X-Content-Type-Options: nosniff` globally on all HTTP responses.\n"
                 "- **Do NOT break:** Ensure static assets (`.js`, `.css`, `.svg`, `.woff2`) return accurate `Content-Type` headers."
@@ -175,17 +197,16 @@ def _guidance_for_finding(vuln_class: str, endpoints: list[str], sample_rec: dic
             "verify_cmd": f"curl -sI {primary_ep} | grep -i '^x-content-type-options: nosniff'",
         }
 
-    # Generic structured fallback using the finding's own remediation/evidence
     rem_text = custom_rem or (
-        f"Inspect the route/service handling `{primary_ep}` for `{vuln_class}`, apply least-privilege access controls or hardened security headers, "
-        "and confirm no unintended status codes or debug output are exposed."
+        f"Inspect the route/service handling `{primary_ep}` for `{vuln_class}`, apply least-privilege access controls or hardened headers, "
+        "and verify no unintended status codes or debug data are exposed."
     )
     return {
-        "repro_cmd": f"curl -sSi {primary_ep} | head -n 25",
-        "root_cause": f"Automated probe (`{sample_rec.get('tool_id', 'frugal')}`) detected `{vuln_class}` on `{primary_ep}`.",
+        "repro_cmd": f"curl -sSi {primary_ep} | head -n 20",
+        "root_cause": f"Verified check (`{sample_rec.get('tool_id', 'frugal')}`) detected `{vuln_class}` on `{primary_ep}`.",
         "remediation_spec": (
             f"- {rem_text}\n"
-            "- **Do NOT break:** Keep existing authenticated user flows and health endpoints operational while tightening the exposed surface."
+            "- **Do NOT break:** Keep existing authenticated user flows and health endpoints working."
         ),
         "verify_cmd": f"curl -sSi {primary_ep} | head -n 20",
     }
@@ -199,6 +220,7 @@ def generate_domain_security_report(
     probe_state_path: Path = config.PROBE_STATE_FILE,
     report_dir: Path | None = None,
     snapshot: bool = False,
+    false_positives: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Generate/update `<report_dir>/<domain>/security_report.md` from live incident ledger."""
     pol = scope.load_scope(scope_path)
@@ -235,11 +257,9 @@ def generate_domain_security_report(
     elif mitigated_count > 0:
         overall_status = "CLEAN — All previously detected findings verified mitigated"
     else:
-        overall_status = "CLEAN — 0 incidents recorded"
+        overall_status = "CLEAN — 0 confirmed incidents"
 
     generated_at = utc_now_iso()
-    pass_count = int(st.get("pass_count", 0))
-    cb_state = "OPEN" if st.get("circuit_open") else "CLOSED"
     max_rps = pol.get("max_rps", scope.DEFAULT_MAX_RPS) if pol else scope.DEFAULT_MAX_RPS
     max_conc = pol.get("max_concurrency", scope.DEFAULT_MAX_CONCURRENCY) if pol else scope.DEFAULT_MAX_CONCURRENCY
     scope_desc = (
@@ -252,30 +272,36 @@ def generate_domain_security_report(
     lines: list[str] = [
         f"# Frugal Security Report — `{domain}`",
         "",
-        "> **Agent-Ready Remediation Document:** Feed this file directly to a coding agent "
-        "(Claude Code, Cursor, Codex, etc.) to patch open findings in priority order and verify each fix.",
+        "> **Agent-Ready Remediation Document:** Feed this file directly to a developer or coding agent "
+        "(Claude Code, Cursor, Codex, etc.) to patch confirmed findings in priority order, then run `frugal verify <INC-id>` to confirm each fix.",
         "",
         "## 1. Executive Summary & Metadata",
         "",
         f"- **Target Domain:** `{domain}` ({resolved_target or 'unconfigured'})",
-        f"- **Last Updated (UTC):** `{generated_at}`",
+        f"- **Scan Timestamp (UTC):** `{generated_at}`",
         f"- **Overall Posture:** **{overall_status}**",
-        f"- **Sweep / Cycle Count:** `{pass_count}` (Circuit Breaker: `{cb_state}`)",
         f"- **Scope Policy:** `{scope_desc}`",
         (
-            f"- **Severity Summary:** "
+            f"- **Confirmed Findings:** "
             f"`CRIT: {sev_counts['critical']}` · `HIGH: {sev_counts['high']}` · "
             f"`MED: {sev_counts['medium']}` · `LOW: {sev_counts['low']}` · "
             f"`OPEN: {open_count}` · `MITIGATED: {mitigated_count}`"
         ),
+    ]
+    if false_positives is not None:
+        fp_paths = ", ".join(f"`{fp.get('path', '?')}`" for fp in false_positives)
+        fp_note = f"`{len(false_positives)}` ({fp_paths})" if false_positives else "`0`"
+        lines.append(f"- **Suppressed False Positives (soft-404 / signature mismatch):** {fp_note}")
+
+    lines.extend([
         "",
         "## 2. Prioritized Patch Queue",
         "",
-    ]
+    ])
 
     if not records:
         lines.extend([
-            "_0 incidents recorded for this domain._",
+            "_0 confirmed incidents recorded for this domain._",
             "",
             "## 3. Detailed Findings",
             "",
@@ -284,61 +310,56 @@ def generate_domain_security_report(
         ])
     else:
         lines.extend([
-            "| Priority | Incident ID | Severity | Category | Endpoint | Occurrences | Status |",
+            "| Priority | ID | Severity | Rule | Affected Paths | Occurrences | Status |",
             "|---:|---|---|---|---|---:|---|",
         ])
         for idx, r in enumerate(records, 1):
-            ep = str(r.get("location") or r.get("target") or "").replace("|", "\\|")
-            cat = str(r.get("vuln_class") or "unknown").replace("|", "\\|")
+            paths_list = _incident_paths(r)
+            paths_str = ", ".join(paths_list).replace("|", "\\|")
+            rule = str(r.get("vuln_class") or "unknown").replace("|", "\\|")
             sev = str(r.get("severity") or "medium").upper()
             st_lbl = str(r.get("status") or "open").upper()
             lines.append(
-                f"| P{idx} | `{r['incident_id']}` | **{sev}** | `{cat}` | `{ep}` | "
-                f"{int(r.get('occurrence_count', 1))} | `{st_lbl}` |"
+                f"| P{idx} | `{r['incident_id']}` | **{sev}** | `{rule}` | `{paths_str}` | "
+                f"{int(r.get('occurrence_count', len(paths_list)))} | `{st_lbl}` |"
             )
 
         lines.extend(["", "## 3. Detailed Findings (Agent-Ready Patch Specs)", ""])
 
-        # Group cleanly by (vuln_class, status) so repeated findings across routes stay deduplicated & concise
-        grouped: OrderedDict[tuple[str, str], list[dict[str, Any]]] = OrderedDict()
         for r in records:
-            key = (str(r.get("vuln_class") or "unknown"), str(r.get("status") or "open").lower())
-            grouped.setdefault(key, []).append(r)
+            inc_id = str(r["incident_id"])
+            vuln_class = str(r.get("vuln_class") or "unknown")
+            status_key = str(r.get("status") or "open").upper()
+            sev = str(r.get("severity") or "medium").upper()
+            paths_list = _incident_paths(r)
+            target_origin = str(r.get("target") or resolved_target or "")
+            guidance = _guidance_for_finding(vuln_class, target_origin, paths_list, r)
 
-        for (vuln_class, status_key), group_recs in grouped.items():
-            lead = group_recs[0]
-            inc_ids = [str(r["incident_id"]) for r in group_recs]
-            endpoints = list(OrderedDict.fromkeys(str(r.get("location") or r.get("target") or "") for r in group_recs))
-            tools = list(OrderedDict.fromkeys(str(r.get("tool_id") or "unknown") for r in group_recs))
-            first_seen = min(str(r.get("first_seen") or generated_at) for r in group_recs)
-            last_seen = max(str(r.get("last_seen") or generated_at) for r in group_recs)
-            total_occ = sum(int(r.get("occurrence_count", 1)) for r in group_recs)
-            top_sev = str(lead.get("severity") or "medium").upper()
-
-            guidance = _guidance_for_finding(vuln_class, endpoints, lead)
-
-            heading_title = lead.get("title") if len(group_recs) == 1 else f"{vuln_class} ({len(endpoints)} affected endpoint(s))"
-            lines.append(f"### [{top_sev}] {heading_title}")
+            lines.append(f"### [{sev}] {inc_id} — {r.get('title') or vuln_class}")
             lines.append("")
-            lines.append(f"- **Incident ID(s):** {', '.join(f'`{i}`' for i in inc_ids)}")
-            lines.append(f"- **Severity:** `{top_sev}` | **Status:** `{status_key.upper()}` | **Category:** `{vuln_class}`")
-            lines.append(f"- **First Seen:** `{first_seen}` | **Last Seen:** `{last_seen}` | **Total Occurrences:** `{total_occ}`")
-            lines.append(f"- **Detecting Tool(s):** {', '.join(f'`{t}`' for t in tools)}")
-            lines.append(f"- **Affected Endpoint(s):** {', '.join(f'`{ep}`' for ep in endpoints)}")
-            if lead.get("mitigated_at"):
-                lines.append(f"- **Mitigated At:** `{lead['mitigated_at']}`")
+            lines.append(f"- **Incident ID:** `{inc_id}` | **Severity:** `{sev}` | **Status:** `{status_key}` | **Rule:** `{vuln_class}`")
+            lines.append(
+                f"- **Affected Paths ({len(paths_list)}):** {', '.join(f'`{p}`' for p in paths_list)} "
+                f"(occurrences: `{int(r.get('occurrence_count', len(paths_list)))}`)"
+            )
+            lines.append(
+                f"- **First Seen:** `{r.get('first_seen', generated_at)}` | "
+                f"**Last Seen:** `{r.get('last_seen', generated_at)}` | "
+                f"**Tool:** `{r.get('tool_id', 'frugal')}`"
+            )
+            if r.get("mitigated_at"):
+                lines.append(f"- **Mitigated At:** `{r['mitigated_at']}`")
             lines.append("")
 
-            lines.append("#### Evidence & Reproduction")
+            lines.append("#### Evidence & Reproduction (Secrets Redacted)")
             lines.append("```bash")
             lines.append(guidance["repro_cmd"])
             lines.append("```")
-            for r in group_recs[:5]:
-                ev = r.get("evidence") or {}
-                snippet = ev.get("snippet", "") if isinstance(ev, dict) else str(ev)
-                clean_snip = " ".join(snippet.splitlines()).strip().replace("`", "'")
-                if clean_snip:
-                    lines.append(f"- `{r['incident_id']}` (`{r.get('location')}`): `{clean_snip[:240]}`")
+            ev = r.get("evidence") or {}
+            snippet = ev.get("snippet", "") if isinstance(ev, dict) else str(ev)
+            clean_snip = redact_secrets(" ".join(snippet.splitlines()).strip()).replace("`", "'")
+            if clean_snip:
+                lines.append(f"- **Captured Evidence:** `{clean_snip[:300]}`")
             lines.append("")
 
             lines.append("#### Root Cause & Impact")
@@ -349,12 +370,28 @@ def generate_domain_security_report(
             lines.append(guidance["remediation_spec"])
             lines.append("")
 
-            lines.append("#### Verification Check")
+            lines.append("#### Verification Command")
             lines.append("```bash")
-            lines.append(guidance["verify_cmd"])
-            lines.append(f"./frugal probe once --target {resolved_target or endpoints[0]}")
+            lines.append(f"frugal verify {inc_id}")
             lines.append("```")
+            lines.append(f"- Manual check: `{guidance['verify_cmd']}`")
             lines.append("")
+
+    if false_positives:
+        lines.extend([
+            "## 4. Suppressed False Positives (Reference Only)",
+            "",
+            "These sensitive-path checks were automatically downgraded because their responses matched the target's soft-404 baseline or lacked the required structural signature:",
+            "",
+            "| Path | Rule | Status | Verdict | Reason |",
+            "|---|---|---:|---|---|",
+        ])
+        for fp in false_positives:
+            lines.append(
+                f"| `{fp.get('path', '?')}` | `{fp.get('rule_id', '?')}` | {fp.get('status_code', 0)} | "
+                f"`FALSE_POSITIVE` | {str(fp.get('reason', '')).replace('|', '/')} |"
+            )
+        lines.append("")
 
     out_path = domain_report_path(domain, report_dir=report_dir)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -377,4 +414,5 @@ def generate_domain_security_report(
         "open_count": open_count,
         "mitigated_count": mitigated_count,
         "severity_counts": sev_counts,
+        "incidents": records,
     }

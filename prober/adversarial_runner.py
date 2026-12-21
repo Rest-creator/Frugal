@@ -416,7 +416,13 @@ def execute_arsenal_item(
         active_fps_by_tool: dict[str, set[str]] = {tid: set() for tid in executed_tools}
         for f in findings:
             tid = str(f.get("tool_id") or item_id)
-            _inc_id, fp = incident_ledger.compute_fingerprint(target, str(f.get("vuln_class") or "unknown"), str(f.get("location") or target), tid)
+            _inc_id, fp = incident_ledger.compute_fingerprint(
+                target,
+                str(f.get("vuln_class") or "unknown"),
+                str(f.get("location") or target),
+                tid,
+                severity=str(f.get("severity") or "medium"),
+            )
             active_fps_by_tool.setdefault(tid, set()).add(fp)
         for tid, fps in active_fps_by_tool.items():
             mitigated_ids.extend(incident_ledger.reconcile_mitigated(target, tid, fps, ledger_path=ledger_path))
