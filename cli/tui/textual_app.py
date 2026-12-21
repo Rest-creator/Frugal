@@ -34,6 +34,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, ListItem, ListView, RichLog, Static
 
+from ai import SUPPORTED_AGENTS, SYSTEM_PROMPT, AgentResult, build_live_snapshot, invoke_local_agent, resolve_agent
 from orchestrator import probe_loop, run_cycle as orchestrator_cycle
 
 from .braille import BRAILLE_BASE, BrailleCanvas, render_block_meter
@@ -48,6 +49,7 @@ from .textual_state import (
 from .widgets import SLASH_SPEC, fit_text, match_slash_autocomplete
 
 LIVE_SLASH_SPEC: tuple[tuple[str, str], ...] = SLASH_SPEC + (
+    ("/ai", "toggle | refresh | close | claude | agy | codex | gemini (opt-in AI interpreter)"),
     ("/cb", "reset | status (circuit breaker override & cooldown status)"),
     ("/upgrade", "alias for /upgrades (list | eval <REQ-id> | inspect <VID>)"),
     ("/report", "show | export | path | snapshot (agent-ready domain security report)"),
@@ -90,6 +92,17 @@ def match_textual_autocomplete(prefix: str, *, extra_ids: Sequence[str] = ()) ->
     if len(parts) <= 1 and not stripped.endswith(" "):
         q = parts[0].lower() if parts else "/"
         return [(cmd, hint) for cmd, hint in LIVE_SLASH_SPEC if cmd.startswith(q)]
+    if parts[0].lower() == "/ai":
+        arg = "" if stripped.endswith(" ") else parts[-1].lower()
+        opts = (
+            ("refresh", "re-run AI interpretation on latest live snapshot"),
+            ("close", "hide AI INTERPRETER panel"),
+            ("claude", "run interpreter via local claude CLI"),
+            ("agy", "run interpreter via local agy CLI"),
+            ("codex", "run interpreter via local codex CLI"),
+            ("gemini", "run interpreter via local gemini CLI"),
+        )
+        return [(tok, desc) for tok, desc in opts if tok.startswith(arg)]
     if parts[0].lower() == "/cb":
         arg = "" if stripped.endswith(" ") else parts[-1].lower()
         opts = (("reset", "reset tripped breaker to CLOSED"), ("status", "show circuit breaker state & cooldown"))
@@ -419,7 +432,7 @@ class FrugalTextualApp(App[int]):
     TITLE = "FRUGAL V1.4"
     ENABLE_COMMAND_PALETTE = False
 
-    def __init__(self, ctx: TuiContext | None = None) -> None:
+    def __init__(self, ctx: TuiContext | None = None, *, ai_invoker: Any = None) -> None:
         super().__init__(ansi_color=True)
         self.ctx = ctx or TuiContext()
         self.engine = LiveTelemetryEngine(self.ctx)
@@ -429,6 +442,20 @@ class FrugalTextualApp(App[int]):
         self._last_incident_sig: list[tuple[str, str, str, int]] = []
         self._selected_incident: dict[str, Any] | None = None
         self._disk_refresh_ticks = 0
+
+        # Opt-in AI Interpreter state (STRICTLY idle & hidden until user presses `a` or `/ai`)
+        self._ai_invoker = ai_invoker or invoke_local_agent
+        self._ai_visible: bool = False
+        self._ai_running: bool = False
+        self._ai_started_at: float | None = None
+        self._ai_cancel_event: threading.Event | None = None
+        self._ai_agent_override: str | None = None
+        self._ai_agent_label: str = "auto"
+        self._ai_text: str = ""
+        self._ai_error: str | None = None
+        self._ai_elapsed_s: float = 0.0
+        self._ai_last_sig: tuple[int, int, int, str] | None = None
+        self._ai_last_run_ts: float = 0.0
 
         # Wire all real backend callbacks into the thread-safe engine queue
         self.ctx.on_event = self._on_backend_event
@@ -471,9 +498,16 @@ class FrugalTextualApp(App[int]):
                 with VerticalScroll(id="arsenal-scroll"):
                     yield Static("", id="arsenal-body")
 
+        pane_ai = Vertical(id="pane-ai", classes="panel")
+        pane_ai.border_title = "[ ✳ AI INTERPRETER · via auto ]"
+        pane_ai.border_subtitle = "r:refresh · c:copy · a:close"
+        with pane_ai:
+            with VerticalScroll(id="ai-scroll"):
+                yield Static("", id="ai-body")
+
         pane4 = Vertical(id="pane-events", classes="panel")
         pane4.border_title = "[ 📡 LIVE EVENT STREAM & AUTONOMOUS ACTION LOG ]"
-        pane4.border_subtitle = "c:copy · C/y:diag · e:errors · Shift+drag:select"
+        pane4.border_subtitle = "a:AI · c:copy · C/y:diag · e:errors · Shift+drag:select"
         with pane4:
             yield RichLog(id="event-log", highlight=False, markup=False, auto_scroll=True, wrap=True)
 
@@ -484,7 +518,7 @@ class FrugalTextualApp(App[int]):
         with Horizontal(id="command-bar"):
             yield Static("frugal > ", id="cmd-prefix")
             yield CommandInput(
-                placeholder="('/' cmds • 'o' once • 'p' auto • 'u' upgrade • 'c' copy • 'C'/'y' diag • 'e' errors • Shift+drag select • 'q' quit)",
+                placeholder="('/' cmds • 'o' once • 'p' auto • 'a' AI • 'u' upgrade • 'c' copy • 'C'/'y' diag • 'e' errors • 'q' quit)",
                 id="cmd-input",
                 select_on_focus=False,
             )
@@ -498,6 +532,8 @@ class FrugalTextualApp(App[int]):
 
     def on_unmount(self) -> None:
         self._bg_stop.set()
+        if self._ai_cancel_event is not None:
+            self._ai_cancel_event.set()
 
     @work(thread=True)
     def _check_sandbox_worker(self) -> None:
@@ -682,6 +718,152 @@ class FrugalTextualApp(App[int]):
         self._render_telemetry_pane()
         self._render_incidents_pane()
         self._render_arsenal_pane()
+        if self._ai_visible:
+            self._render_ai_pane()
+
+    # --- Opt-in Local CLI AI Interpreter ---
+
+    def _ai_state_sig(self) -> tuple[int, int, int, str]:
+        return (
+            self.engine.sweeps,
+            len(self.engine.incidents),
+            len(self.engine.error_details),
+            self.engine.circuit_state,
+        )
+
+    def _ai_is_focused(self) -> bool:
+        ai_pane = self.query_one("#pane-ai", Vertical)
+        ai_scroll = self.query_one("#ai-scroll", VerticalScroll)
+        return self.focused in (ai_pane, ai_scroll)
+
+    def _render_ai_pane(self) -> None:
+        pane = self.query_one("#pane-ai", Vertical)
+        agent_lbl = self._ai_agent_label or "auto"
+        pane.border_title = f"[ ✳ AI INTERPRETER · via {agent_lbl} ]"
+        pane.border_subtitle = "r:refresh · c:copy · a:close"
+        body_w = self.query_one("#ai-body", Static)
+
+        if self._ai_running:
+            glyph = CLAUDE_GLYPHS[self.engine.tick % len(CLAUDE_GLYPHS)]
+            elapsed = int(max(0.0, time.monotonic() - (self._ai_started_at or time.monotonic())))
+            t = Text()
+            t.append(f" {glyph} ", style="bold #22D3EE" if (self.engine.tick // 2) % 2 == 0 else "bold #34D399")
+            t.append(f"Interpreting live Frugal state via `{agent_lbl}`... ({elapsed}s)\n", style="bold #E2E8F0")
+            t.append("   Running non-interactive read-only local CLI in background (probes stay live).", style="#64748B")
+            body_w.update(t)
+            return
+
+        if self._ai_error:
+            t = Text()
+            t.append(" ✖ ", style="bold #EF4444")
+            t.append(f"{self._ai_error}\n", style="#FCA5A5")
+            t.append("   Press 'r' to retry, '/ai <claude|agy|codex|gemini>' to switch CLI, or 'a' to close.", style="#64748B")
+            body_w.update(t)
+            return
+
+        if self._ai_text:
+            t = Text()
+            for idx, ln in enumerate(self._ai_text.splitlines()):
+                stripped = ln.strip()
+                if stripped.startswith(("1.", "2.", "3.", "What's Happening", "Key Risks", "Recommended Next")):
+                    t.append(ln, style="bold #22D3EE")
+                elif stripped.startswith(("-", "•", "*")):
+                    t.append(ln, style="#E2E8F0")
+                else:
+                    t.append(ln, style="#CBD5E1")
+                if idx < len(self._ai_text.splitlines()) - 1:
+                    t.append("\n")
+            t.append(f"\n  — interpreted via {agent_lbl} in {self._ai_elapsed_s:.1f}s (press 'r' to refresh, 'c' to copy)", style="#64748B")
+            body_w.update(t)
+            return
+
+        body_w.update(Text(" Press 'r' to interpret the current live Frugal snapshot.", style="#64748B"))
+
+    def _toggle_ai_panel(self, *, force_open: bool = False, force_refresh: bool = False, agent_override: str | None = None) -> None:
+        pane = self.query_one("#pane-ai", Vertical)
+        if agent_override:
+            self._ai_agent_override = agent_override
+
+        if self._ai_visible and not force_open and not force_refresh:
+            # Close panel & cancel any in-flight CLI cleanly without touching running probes
+            self._ai_visible = False
+            if self._ai_cancel_event is not None:
+                self._ai_cancel_event.set()
+            self._ai_running = False
+            pane.remove_class("visible")
+            self.query_one("#incident-list", ListView).focus()
+            return
+
+        # Open panel (opt-in!)
+        self._ai_visible = True
+        pane.add_class("visible")
+        self.query_one("#ai-scroll", VerticalScroll).focus()
+
+        resolved_name, _detail = resolve_agent(self._ai_agent_override)
+        self._ai_agent_label = resolved_name or (self._ai_agent_override or "none")
+
+        stale = (
+            not self._ai_text
+            or self._ai_error is not None
+            or self._ai_last_sig != self._ai_state_sig()
+            or (time.monotonic() - self._ai_last_run_ts) > 60.0
+        )
+        if force_refresh or (not self._ai_running and stale):
+            self._trigger_ai_interpretation()
+        else:
+            self._render_ai_pane()
+
+    def _trigger_ai_interpretation(self) -> None:
+        if self._ai_cancel_event is not None:
+            self._ai_cancel_event.set()
+        cancel_ev = threading.Event()
+        self._ai_cancel_event = cancel_ev
+        self._ai_running = True
+        self._ai_started_at = time.monotonic()
+        self._ai_error = None
+
+        resolved_name, _detail = resolve_agent(self._ai_agent_override)
+        self._ai_agent_label = resolved_name or (self._ai_agent_override or "none")
+        snapshot = build_live_snapshot(self.engine, max_events=20)
+        sig = self._ai_state_sig()
+        self._render_ai_pane()
+        self._run_ai_worker(snapshot, self._ai_agent_override, cancel_ev, sig)
+
+    @work(thread=True)
+    def _run_ai_worker(
+        self,
+        snapshot: str,
+        agent_override: str | None,
+        cancel_ev: threading.Event,
+        sig: tuple[int, int, int, str],
+    ) -> None:
+        res: AgentResult = self._ai_invoker(
+            SYSTEM_PROMPT,
+            snapshot,
+            agent=agent_override,
+            cancel_event=cancel_ev,
+        )
+        if cancel_ev.is_set() or res.cancelled:
+            return
+        try:
+            self.call_from_thread(self._apply_ai_result, res, sig)
+        except RuntimeError:
+            pass
+
+    def _apply_ai_result(self, res: AgentResult, sig: tuple[int, int, int, str]) -> None:
+        self._ai_running = False
+        self._ai_started_at = None
+        self._ai_agent_label = res.agent
+        self._ai_elapsed_s = res.elapsed_s
+        if res.ok:
+            self._ai_text = res.text
+            self._ai_error = None
+            self._ai_last_sig = sig
+            self._ai_last_run_ts = time.monotonic()
+        else:
+            self._ai_error = res.error or "Local AI agent failed."
+        if self._ai_visible:
+            self._render_ai_pane()
 
     def _render_header(self) -> None:
         e = self.engine
@@ -1140,6 +1322,12 @@ class FrugalTextualApp(App[int]):
             else:
                 self.engine.emit("ℹ", "IGM", "No pending UPGRADE_REQUEST-* files in candidates/.", "dim")
                 self._flush_event_log()
+        elif event.character == "a":
+            event.prevent_default()
+            self._toggle_ai_panel()
+        elif event.character == "r" and self._ai_visible:
+            event.prevent_default()
+            self._toggle_ai_panel(force_open=True, force_refresh=True)
         elif event.character == "c":
             event.prevent_default()
             self._copy_selected_item()
@@ -1154,8 +1342,11 @@ class FrugalTextualApp(App[int]):
             self.exit(0)
 
     def _copy_selected_item(self) -> None:
-        """Copy selected incident, latest error, or latest event log line to clipboard."""
-        if self._selected_incident and self._selected_incident.get("incident_id"):
+        """Copy AI interpretation (when AI panel focused), selected incident, error, or log line."""
+        if self._ai_visible and self._ai_is_focused() and (self._ai_text or self._ai_error):
+            payload = self._ai_text or str(self._ai_error)
+            label = f"AI interpretation ({self._ai_agent_label})"
+        elif self._selected_incident and self._selected_incident.get("incident_id"):
             payload = self.engine.format_incident_for_clipboard(self._selected_incident)
             label = f"incident {self._selected_incident['incident_id']}"
         elif self.engine.error_details:
@@ -1206,6 +1397,19 @@ class FrugalTextualApp(App[int]):
             return
         if low == "/errors":
             self._open_errors_modal()
+            return
+        if low == "/ai" or low.startswith("/ai "):
+            parts = low.split()
+            arg = parts[1] if len(parts) > 1 else ""
+            if arg == "close":
+                if self._ai_visible:
+                    self._toggle_ai_panel()
+            elif arg == "refresh":
+                self._toggle_ai_panel(force_open=True, force_refresh=True)
+            elif arg in SUPPORTED_AGENTS or arg == "auto":
+                self._toggle_ai_panel(force_open=True, force_refresh=True, agent_override=arg)
+            else:
+                self._toggle_ai_panel()
             return
         self._run_slash_worker(raw)
 

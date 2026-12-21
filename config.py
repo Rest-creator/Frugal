@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -108,6 +109,47 @@ REPORT_UPDATE_MODE = (
     if os.environ.get("FRUGAL_REPORT_UPDATE_MODE", "on_finding").strip().lower() in ("on_finding", "on_pass")
     else "on_finding"
 )
+
+
+def load_toml_config() -> dict:
+    """Load optional settings from `~/.config/frugal/config.toml` and `./config.toml`."""
+    merged: dict = {}
+    for path in (FRUGAL_CONFIG_DIR / "config.toml", ROOT / "config.toml", Path.cwd() / "config.toml"):
+        if not path.is_file():
+            continue
+        try:
+            data = tomllib.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                merged.update(data)
+        except (OSError, tomllib.TOMLDecodeError):
+            continue
+    return merged
+
+
+_TOML_CFG = load_toml_config()
+_AI_SECTION = _TOML_CFG.get("ai") if isinstance(_TOML_CFG.get("ai"), dict) else {}
+
+# Opt-in local CLI AI Interpreter settings (zero API keys)
+AI_AGENT = str(
+    os.environ.get("FRUGAL_AI_AGENT")
+    or _TOML_CFG.get("ai_agent")
+    or _AI_SECTION.get("ai_agent")
+    or _AI_SECTION.get("agent")
+    or "auto"
+).strip().lower()
+
+try:
+    AI_TIMEOUT_S = max(
+        10,
+        int(
+            os.environ.get("FRUGAL_AI_TIMEOUT_S")
+            or _TOML_CFG.get("ai_timeout_s")
+            or _AI_SECTION.get("timeout_s")
+            or 45
+        ),
+    )
+except (TypeError, ValueError):
+    AI_TIMEOUT_S = 45
 
 # Default sandbox resource bounds
 DEFAULT_SANDBOX_CPUS = "1.0"

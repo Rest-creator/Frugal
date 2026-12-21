@@ -197,7 +197,40 @@ Screen {
     background: transparent;
 }
 
-/* 4. Pane 4: Live Event Stream & Autonomous Action Log */
+/* 4. Opt-in AI Interpreter Panel (hidden by default) */
+#pane-ai {
+    display: none;
+    height: 12;
+    min-height: 8;
+    width: 100%;
+    background: transparent;
+    border: round #22D3EE;
+    border-title-color: #34D399;
+    border-subtitle-color: #94A3B8;
+    layout: vertical;
+}
+
+#pane-ai.visible {
+    display: block;
+}
+
+#ai-scroll {
+    height: 1fr;
+    width: 100%;
+    background: transparent;
+    scrollbar-color: #475569;
+    scrollbar-background: ansi_default;
+    scrollbar-background-hover: ansi_default;
+    scrollbar-background-active: ansi_default;
+}
+
+#ai-body {
+    width: 100%;
+    background: transparent;
+    color: #E2E8F0;
+}
+
+/* 5. Pane 4: Live Event Stream & Autonomous Action Log */
 #pane-events {
     height: 9;
     min-height: 6;

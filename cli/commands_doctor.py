@@ -152,6 +152,28 @@ def _check_nuclei_availability() -> dict[str, Any]:
     }
 
 
+def _check_local_ai_agents() -> dict[str, Any]:
+    from ai import detect_installed_agents, resolve_agent  # noqa: E402
+
+    found = detect_installed_agents()
+    active, detail = resolve_agent()
+    if found:
+        names = ", ".join(item["name"] for item in found)
+        active_str = f"active={active} (config ai_agent={config.AI_AGENT})" if active else detail
+        return {
+            "name": "local_ai_agents",
+            "required": False,
+            "ok": active is not None,
+            "detail": f"detected: {names} · {active_str}",
+        }
+    return {
+        "name": "local_ai_agents",
+        "required": False,
+        "ok": False,
+        "detail": f"optional — none found on PATH (supported: claude, agy, codex, gemini)",
+    }
+
+
 def run_doctor_checks(*, init: bool = False) -> dict[str, Any]:
     checks = [
         _check_python_and_deps(),
@@ -160,6 +182,7 @@ def run_doctor_checks(*, init: bool = False) -> dict[str, Any]:
         _check_sandbox_out_permissions(),
         _check_iem_hashes(),
         _check_nuclei_availability(),
+        _check_local_ai_agents(),
     ]
     all_required_ok = all(c["ok"] for c in checks if c["required"])
     return {"ok": all_required_ok, "checks": checks}

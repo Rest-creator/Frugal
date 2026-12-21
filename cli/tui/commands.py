@@ -334,15 +334,17 @@ def execute_slash_command(raw: str, ctx: TuiContext) -> CommandResult:
         return CommandResult(True, "Exiting Frugal TUI.", should_quit=True)
     if cmd in ("/help", "/"):
         lines = [f"{c:<14} {h}" for c, h in SLASH_SPEC] + [
+            f"{'/ai':<14} toggle | refresh | close | <agent> (opt-in local CLI interpreter)",
             f"{'/cb':<14} reset | status (circuit breaker override & status)",
             f"{'/report':<14} show | export | path | snapshot (domain security report)",
             f"{'/errors':<14} open captured sandbox & backend tracebacks",
             "",
             "Keyboard shortcuts & clipboard:",
+            "  a            Toggle opt-in AI INTERPRETER panel (r:refresh · c:copy · a:close)",
             "  o            Run single probe pass (also overrides/resets tripped CB)",
             "  p            Toggle continuous auto-probing & recovery loop",
             "  u            Evaluate latest pending UPGRADE_REQUEST-*",
-            "  c            Copy selected incident, error, or latest log line to clipboard",
+            "  c            Copy selected incident, AI interpretation, error, or log line",
             "  C or y       Copy full active error traceback + last 25 event log lines",
             "  e            Open full Errors & Tracebacks modal (press 'c' inside to copy)",
             "  Shift+drag   Native terminal mouse text selection (bypasses TUI mouse capture)",
