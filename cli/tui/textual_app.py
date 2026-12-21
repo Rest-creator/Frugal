@@ -46,6 +46,7 @@ from .textual_state import (
 from .widgets import SLASH_SPEC, fit_text, match_slash_autocomplete
 
 LIVE_SLASH_SPEC: tuple[tuple[str, str], ...] = SLASH_SPEC + (
+    ("/cb", "reset | status (circuit breaker override & cooldown status)"),
     ("/upgrade", "alias for /upgrades (list | eval <REQ-id> | inspect <VID>)"),
     ("/report", "show | export | path | snapshot (agent-ready domain security report)"),
     ("/errors", "open captured sandbox & backend tracebacks"),
@@ -87,6 +88,10 @@ def match_textual_autocomplete(prefix: str, *, extra_ids: Sequence[str] = ()) ->
     if len(parts) <= 1 and not stripped.endswith(" "):
         q = parts[0].lower() if parts else "/"
         return [(cmd, hint) for cmd, hint in LIVE_SLASH_SPEC if cmd.startswith(q)]
+    if parts[0].lower() == "/cb":
+        arg = "" if stripped.endswith(" ") else parts[-1].lower()
+        opts = (("reset", "reset tripped breaker to CLOSED"), ("status", "show circuit breaker state & cooldown"))
+        return [(tok, desc) for tok, desc in opts if tok.startswith(arg)]
     if parts[0].lower() == "/upgrade":
         rebuilt = "/upgrades" + stripped[len("/upgrade") :]
         return match_slash_autocomplete(rebuilt, extra_ids=extra_ids)
@@ -450,12 +455,38 @@ class FrugalTextualApp(App[int]):
         self.ctx.phase_subtitle = f"auto loop ({interval}s)"
 
         def _loop() -> None:
+            last_logged_cb_key: tuple[float | None, int] | None = None
             while not self._bg_stop.is_set():
+                # Check persisted CB state BEFORE acquiring lock so we never spam logs during cooldown
+                cur_state = probe_loop.load_probe_state(self.ctx.probe_state_path)
+                cb = probe_loop.get_circuit_breaker_status(cur_state)
+                if cur_state.get("circuit_open"):
+                    if cb["manual_resume"]:
+                        self.engine.push_log(
+                            "✖",
+                            "CIRCUIT BREAKER",
+                            f"PAUSED (MANUAL RESUME) after {cb['retry_count']}/{cb['max_retries']} failed recovery probes. Press 'o' or run '/cb reset'.",
+                            "red",
+                        )
+                        break
+                    if cb["state"] == "OPEN" and cb["cooldown_remaining_s"] > 0:
+                        cb_key = (cb["opened_at"], cb["retry_count"])
+                        if cb_key != last_logged_cb_key:
+                            last_logged_cb_key = cb_key
+                            self.engine.push_log(
+                                "⏱",
+                                "CIRCUIT BREAKER",
+                                f"CB OPEN ({(cb['trip_kind'] or 'fault').upper()}) — cooling down {cb['cooldown_remaining_s']}s before HALF-OPEN recovery probe (retry {cb['retry_count']}/{cb['max_retries']}).",
+                                "amber",
+                            )
+                        self._bg_stop.wait(1.0)
+                        continue
+
                 wait_s = max(2, interval)
                 if self._op_lock.acquire(blocking=False):
                     should_break = False
                     try:
-                        # 1. Execute one real rotating probe pass via orchestrator/probe_loop.py
+                        # 1. Execute one real rotating probe pass (or HALF-OPEN lightweight recovery probe)
                         outcome = probe_loop.run_probe_pass(
                             target=target,
                             state_path=self.ctx.probe_state_path,
@@ -473,28 +504,15 @@ class FrugalTextualApp(App[int]):
                         self.engine.ingest_probe_outcome(outcome)
                         res = outcome.get("result") or {}
                         if outcome.get("circuit_open"):
-                            cd = int(outcome.get("cooldown_remaining_s") or 0)
-                            if cd > 0:
-                                self.engine.push_log(
-                                    "⏱",
-                                    "CIRCUIT BREAKER",
-                                    f"CB OPEN ({(self.engine.circuit_trip_kind or 'fault').upper()}) — cooling down {cd}s before HALF-OPEN recovery probe.",
-                                    "amber",
-                                )
-                                wait_s = max(2, cd + 1)
-                            else:
-                                self.engine.push_log(
-                                    "✖",
-                                    "CIRCUIT BREAKER",
-                                    str(outcome.get("error") or "Circuit breaker OPEN — pausing auto loop."),
-                                    "red",
-                                    full_error=str(outcome.get("error") or "Circuit breaker OPEN"),
-                                )
+                            if outcome.get("manual_resume"):
                                 should_break = True
+                            else:
+                                wait_s = 1
                         elif res.get("blocked"):
                             self.engine.push_log("✖", "SCOPE", str(res.get("error")), "red", full_error=str(res.get("error")))
                             should_break = True
                         else:
+                            last_logged_cb_key = None
                             st = outcome.get("state") or {}
                             self.engine.push_log(
                                 "✔",
@@ -588,7 +606,9 @@ class FrugalTextualApp(App[int]):
         cl = Text()
         iem_style = "bold #22C55E" if e.iem_ok else "bold #EF4444"
         iem_lbl = f"SEALED ({e.iem_intact}/{e.iem_total})" if e.iem_ok else f"ALERT ({e.iem_intact}/{e.iem_total})"
-        if e.circuit_state == "OPEN":
+        if e.circuit_state == "PAUSED" or e.circuit_manual_resume:
+            cb_style, cb_lbl = "bold #EF4444", "PAUSED (MANUAL RESUME)"
+        elif e.circuit_state == "OPEN":
             kind_lbl = (e.circuit_trip_kind or "TRIPPED").upper()
             cd_str = f" · {e.circuit_cooldown_remaining_s}s" if e.circuit_cooldown_remaining_s > 0 else ""
             cb_style = "bold #F59E0B" if e.circuit_trip_kind == "latency" else "bold #EF4444"
@@ -622,6 +642,8 @@ class FrugalTextualApp(App[int]):
         blink_on = (e.tick // 2) % 2 == 0
         if e.scope_status != "OK":
             dot, state_lbl, st_style = ("●" if blink_on else "○"), "HALTED", "bold #EF4444"
+        elif e.circuit_state == "PAUSED" or e.circuit_manual_resume:
+            dot, state_lbl, st_style = ("●" if blink_on else "○"), "PAUSED", "bold #EF4444"
         elif e.circuit_state == "OPEN" and e.circuit_trip_kind == "latency":
             dot, state_lbl, st_style = ("●" if blink_on else "○"), "PAUSED", "bold #F59E0B"
         elif e.circuit_state == "OPEN":
@@ -990,7 +1012,12 @@ class FrugalTextualApp(App[int]):
             self._update_autocomplete("/")
         elif event.character == "o":
             event.prevent_default()
-            self._dispatch_command("/probe once")
+            if self.engine.circuit_state in ("OPEN", "PAUSED") or self.engine.circuit_manual_resume:
+                self.engine.emit("ℹ", "CIRCUIT BREAKER", "Manual override via 'o' -> resetting tripped breaker to CLOSED.", "cyan")
+                self._flush_event_log()
+                self._dispatch_command("/probe once --reset-breaker")
+            else:
+                self._dispatch_command("/probe once")
         elif event.character == "p":
             event.prevent_default()
             if self._bg_thread and self._bg_thread.is_alive():

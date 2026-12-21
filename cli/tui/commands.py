@@ -128,13 +128,15 @@ def _handle_target(args: list[str], ctx: TuiContext) -> CommandResult:
 def _handle_probe(args: list[str], ctx: TuiContext) -> CommandResult:
     sub = args[0].lower() if args else "status"
     if sub == "once":
-        target = args[1] if len(args) > 1 else None
+        reset_cb = "--reset-breaker" in args[1:]
+        pos_args = [a for a in args[1:] if a != "--reset-breaker"]
+        target = pos_args[0] if pos_args else None
         outcome = probe_loop.run_probe_pass(
             target=target, state_path=ctx.probe_state_path, scope_path=ctx.scope_path,
             default_dir=ctx.arsenal_default_dir, live_dir=ctx.arsenal_live_dir,
             ledger_path=ctx.ledger_path, candidates_dir=ctx.candidates_dir,
             executor=ctx.probe_executor, on_event=ctx.on_event, on_step=ctx.on_step,
-            on_telemetry=ctx.on_telemetry,
+            on_telemetry=ctx.on_telemetry, reset_breaker=reset_cb,
         )
         avg_ms, kind = record_outcome_metrics(ctx, outcome)
         if not outcome.get("ok") and outcome.get("error"):
@@ -300,6 +302,23 @@ def _handle_report(args: list[str], ctx: TuiContext) -> CommandResult:
     return CommandResult(True, summary, f"Security Report: {rep['domain']}", content_lines)
 
 
+def _handle_cb(args: list[str], ctx: TuiContext) -> CommandResult:
+    sub = args[0].lower() if args else "status"
+    if sub == "reset":
+        probe_loop.reset_circuit_breaker(state_path=ctx.probe_state_path)
+        return CommandResult(True, "Circuit breaker reset to CLOSED (cooldown & retry counter cleared).")
+    st = probe_loop.load_probe_state(ctx.probe_state_path)
+    cb = probe_loop.get_circuit_breaker_status(st)
+    detail = f"CB: {cb['state']}"
+    if cb["trip_kind"]:
+        detail += f" ({cb['trip_kind']})"
+    if cb["cooldown_remaining_s"] > 0:
+        detail += f" · retry in {cb['cooldown_remaining_s']}s"
+    if cb["manual_resume"]:
+        detail += " · PAUSED (MANUAL RESUME) — run `/cb reset`"
+    return CommandResult(True, detail)
+
+
 def execute_slash_command(raw: str, ctx: TuiContext) -> CommandResult:
     """Parse and execute one `/` command inside the btop TUI."""
     line = raw.strip()
@@ -323,6 +342,8 @@ def execute_slash_command(raw: str, ctx: TuiContext) -> CommandResult:
         return _handle_target(args, ctx)
     if cmd == "/probe":
         return _handle_probe(args, ctx)
+    if cmd == "/cb":
+        return _handle_cb(args, ctx)
     if cmd == "/incidents":
         return _handle_incidents(args, ctx)
     if cmd == "/arsenal":

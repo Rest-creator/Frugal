@@ -16,6 +16,7 @@ Zero mock/demo data, zero synthetic waveforms, zero hardcoded targets.
 from __future__ import annotations
 
 import json
+import math
 import queue
 import sys
 import time
@@ -154,10 +155,16 @@ class LiveTelemetryEngine:
         self.probes_total: int = 0
         self.probes_pass: int = 0
         self.probes_err: int = 0
-        self.circuit_state: str = "CLOSED"  # "CLOSED" | "OPEN" | "HALF-OPEN"
+        self.circuit_state: str = "CLOSED"  # "CLOSED" | "OPEN" | "HALF-OPEN" | "PAUSED"
         self.circuit_trip_kind: str | None = None  # "latency" | "errors" | "unreachable" | None
         self.circuit_reason: str = ""
         self.circuit_cooldown_remaining_s: int = 0
+        self.circuit_retry_count: int = 0
+        self.circuit_max_retries: int = probe_loop.DEFAULT_CB_MAX_RETRIES
+        self.circuit_manual_resume: bool = False
+        self.circuit_opened_at: float | None = None
+        self._cb_anchor_key: tuple[float | None, int] | None = None
+        self._cb_cooldown_until_mono: float | None = None
         self._last_probe_state: dict[str, Any] = probe_loop.default_probe_state()
         self.continuous_running: bool = False
         self.active_tool_id: str | None = None
@@ -329,10 +336,27 @@ class LiveTelemetryEngine:
 
     def _refresh_cb_countdown(self) -> None:
         cb = probe_loop.get_circuit_breaker_status(self._last_probe_state)
-        self.circuit_state = cb["state"]
         self.circuit_trip_kind = cb["trip_kind"]
         self.circuit_reason = cb["reason"]
-        self.circuit_cooldown_remaining_s = int(cb["cooldown_remaining_s"])
+        self.circuit_retry_count = int(cb["retry_count"])
+        self.circuit_max_retries = int(cb["max_retries"])
+        self.circuit_manual_resume = bool(cb["manual_resume"])
+        self.circuit_opened_at = cb["opened_at"]
+
+        if cb["state"] == "OPEN":
+            anchor_key = (cb["opened_at"], cb["retry_count"])
+            # Anchor monotonic deadline ONCE per (opened_at, retry_count) — never reset while OPEN
+            if anchor_key != self._cb_anchor_key or self._cb_cooldown_until_mono is None:
+                self._cb_anchor_key = anchor_key
+                self._cb_cooldown_until_mono = time.monotonic() + float(cb["cooldown_remaining_s"])
+            remaining = max(0, math.ceil(self._cb_cooldown_until_mono - time.monotonic()))
+            self.circuit_cooldown_remaining_s = remaining
+            self.circuit_state = "HALF-OPEN" if remaining <= 0 else "OPEN"
+        else:
+            self._cb_anchor_key = None
+            self._cb_cooldown_until_mono = None
+            self.circuit_cooldown_remaining_s = 0
+            self.circuit_state = cb["state"]
 
     def _prune_latency_window(self) -> None:
         cutoff = time.monotonic() - self.ROLLING_WINDOW_S
@@ -720,6 +744,8 @@ class LiveTelemetryEngine:
         else:
             return None
 
+        if self.circuit_state == "PAUSED" or self.circuit_manual_resume:
+            return max(40, base - 25) if self.circuit_trip_kind == "latency" else min(base, 25)
         if self.circuit_state == "OPEN":
             if self.circuit_trip_kind == "latency":
                 return max(50, base - 15)
@@ -737,14 +763,21 @@ class LiveTelemetryEngine:
     def status_widget_state(self) -> tuple[str, str, str, int]:
         """Return `(phase_label, detail_line, accent_tone, elapsed_s)` for the Claude-style status widget."""
         elapsed_s = int(max(0.0, time.monotonic() - self.activity_started_at)) if self.activity_started_at else 0
+        if self.circuit_state == "PAUSED" or self.circuit_manual_resume:
+            return (
+                "PAUSED (MANUAL RESUME)",
+                f"retries {self.circuit_retry_count}/{self.circuit_max_retries} failed • press 'o' or /cb reset",
+                "alert",
+                elapsed_s,
+            )
         if self.circuit_state == "OPEN":
             kind_lbl = (self.circuit_trip_kind or "fault").upper()
             cd = self.circuit_cooldown_remaining_s
-            detail = f"retry in {cd}s • {self.circuit_reason}" if cd > 0 else self.circuit_reason
+            detail = f"retry in {cd}s ({self.circuit_retry_count}/{self.circuit_max_retries}) • {self.circuit_reason}"
             tone = "igm" if self.circuit_trip_kind == "latency" else "alert"
             return f"CB PAUSED ({kind_lbl})", detail, tone, elapsed_s
         if self.circuit_state == "HALF-OPEN" and not self.active_tool_id:
-            return "CB HALF-OPEN", "cooldown elapsed • ready for recovery probe", "igm", elapsed_s
+            return "CB HALF-OPEN", "running single recovery probe", "igm", elapsed_s
         if self.scope_status != "OK":
             return "SCOPE HALTED", self.scope_reason, "alert", elapsed_s
         if self.igm.running or self.ctx.phase in ("igm", "iem"):

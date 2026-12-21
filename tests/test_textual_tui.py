@@ -242,12 +242,70 @@ def test_engine_health_decoupled_from_latency_cb_trip_and_graph_persists(tmp_pat
     assert "PAUSED (LATENCY)" in phase and "retry in" in detail and tone == "igm"
 
     # Once cooldown expires, CB transitions automatically to HALF-OPEN
+    st["circuit_opened_at"] = _t.time() - 35.0
+    st["circuit_cooldown_until"] = _t.time() - 5.0
     st["circuit_tripped_epoch"] = _t.time() - 35.0
     probe_loop.save_probe_state(st, ctx.probe_state_path)
     engine.refresh_from_disk()
     engine.step_tick()
     assert engine.circuit_state == "HALF-OPEN"
     assert engine.circuit_cooldown_remaining_s == 0
+
+
+@pytest.mark.skipif(not HAS_TEXTUAL, reason="textual not installed in this interpreter")
+def test_textual_cb_live_countdown_ticks_down_and_cb_reset_works(tmp_path: Path) -> None:
+    import time as _t
+    from orchestrator import probe_loop
+
+    ctx = _make_configured_ctx(tmp_path)
+    now = _t.time()
+    st = probe_loop.default_probe_state()
+    st.update({
+        "pass_count": 4,
+        "circuit_open": True,
+        "circuit_trip_kind": "latency",
+        "circuit_reason": "Sustained target latency",
+        "circuit_opened_at": now,
+        "circuit_cooldown_until": now + 2.2,
+        "circuit_cooldown_s": 2,
+    })
+    probe_loop.save_probe_state(st, ctx.probe_state_path)
+
+    app = FrugalTextualApp(ctx=ctx)
+
+    async def _run() -> None:
+        async with app.run_test(size=(132, 40)) as pilot:
+            await pilot.pause(0.1)
+            seen_rem: list[int] = [app.engine.circuit_cooldown_remaining_s]
+            assert seen_rem[0] >= 2
+            hdr0 = str(app.query_one("#hdr-center-left", Static).render())
+            assert "OPEN (LATENCY" in hdr0
+
+            # Let live 4Hz timer tick down visibly to 0 -> HALF-OPEN
+            for _ in range(12):
+                await pilot.pause(0.25)
+                rem = app.engine.circuit_cooldown_remaining_s
+                if rem != seen_rem[-1]:
+                    seen_rem.append(rem)
+                if app.engine.circuit_state == "HALF-OPEN":
+                    break
+
+            assert seen_rem[-1] == 0
+            assert len(seen_rem) >= 2, f"Countdown did not visibly tick down: {seen_rem}"
+            assert app.engine.circuit_state == "HALF-OPEN"
+
+            # Manual override via `/cb reset` transitions cleanly to CLOSED
+            await pilot.press("slash")
+            await pilot.pause(0.05)
+            for ch in "cb reset":
+                await pilot.press(ch)
+            await pilot.press("enter")
+            await pilot.pause(0.25)
+            assert app.engine.circuit_state == "CLOSED"
+            await pilot.press("q")
+
+    asyncio.run(_run())
+    assert app.return_code == 0
 
 
 @pytest.mark.skipif(not HAS_TEXTUAL, reason="textual not installed in this interpreter")

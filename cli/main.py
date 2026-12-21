@@ -144,6 +144,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_p_once = probe_sub.add_parser("once", help="Run one rotating sandboxed probing pass.")
     p_p_once.add_argument("--target", default=None, help="Authorized target URL/host/path (defaults to scope.json).")
     p_p_once.add_argument("--item", default=None, help="Specific arsenal item ID to run.")
+    p_p_once.add_argument("--reset-breaker", action="store_true", help="Reset a tripped circuit breaker before running the pass.")
     p_p_once.add_argument("--json", action="store_true", help="Output raw JSON.")
     p_p_once.add_argument("--state-file", default=None, help="Override probe_state.json path.")
     p_p_once.add_argument("--scope-file", default=None, help="Override scope.json path.")

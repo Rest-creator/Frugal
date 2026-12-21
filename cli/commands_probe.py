@@ -78,6 +78,7 @@ def cmd_probe_once(args: argparse.Namespace) -> int:
         state_path=state_path,
         scope_path=scope_path,
         ledger_path=ledger_path,
+        reset_breaker=bool(getattr(args, "reset_breaker", False)),
     )
     if args.json:
         print(json.dumps(outcome, indent=2))

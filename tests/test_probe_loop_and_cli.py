@@ -181,6 +181,151 @@ class TestProbeLoopAndCLI(unittest.TestCase):
             self.assertFalse(out["state"]["circuit_open"])
             self.assertEqual(out["state"]["recent_latencies"], [180])
 
+    def test_cb_state_machine_mocked_clock_backoff_and_never_resets_opened_at(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            state_file = t / "probe_state.json"
+            t0 = 1_700_000_000.0
+
+            def slow_exec(item_id, target, **_kw):
+                return {
+                    "ok": True,
+                    "blocked": False,
+                    "item_id": item_id,
+                    "target": target,
+                    "incidents": {"created": [], "updated": [], "reopened": []},
+                    "mitigated": [],
+                    "upgrade_requests": [],
+                    "health_events": [
+                        {"status_code": 200, "latency_ms": 3500},
+                        {"status_code": 200, "latency_ms": 3800},
+                    ],
+                }
+
+            # 1. CLOSED -> OPEN at t0
+            out1 = probe_loop.run_probe_pass(
+                target="http://10.211.55.10:8080",
+                state_path=state_file,
+                scope_policy=self._lab_policy(),
+                executor=slow_exec,
+                now=t0,
+            )
+            self.assertTrue(out1["circuit_open"])
+            opened_at = out1["state"]["circuit_opened_at"]
+            cooldown_until = out1["state"]["circuit_cooldown_until"]
+            self.assertEqual(opened_at, t0)
+            self.assertEqual(cooldown_until, t0 + 30.0)
+
+            # 2. Repeated checks while OPEN MUST NOT overwrite opened_at or cooldown_until
+            for delta, expected_rem in ((5.0, 25), (15.0, 15), (29.2, 1)):
+                chk = probe_loop.run_probe_pass(
+                    target="http://10.211.55.10:8080",
+                    state_path=state_file,
+                    scope_policy=self._lab_policy(),
+                    executor=slow_exec,
+                    now=t0 + delta,
+                )
+                self.assertTrue(chk["circuit_open"])
+                self.assertEqual(chk["cooldown_remaining_s"], expected_rem)
+                persisted = probe_loop.load_probe_state(state_file)
+                self.assertEqual(persisted["circuit_opened_at"], opened_at)
+                self.assertEqual(persisted["circuit_cooldown_until"], cooldown_until)
+
+            # 3. Legacy state file with ISO circuit_tripped_at only (no opened_at/cooldown_until) never freezes at 30s
+            legacy = probe_loop.default_probe_state()
+            legacy.update({
+                "circuit_open": True,
+                "circuit_reason": "Target latency spike detected (6943ms > 3000ms).",
+                "circuit_tripped_at": "2026-12-21T07:45:36Z",
+                "circuit_opened_at": None,
+                "circuit_tripped_epoch": None,
+                "circuit_cooldown_until": None,
+            })
+            legacy_cb = probe_loop.get_circuit_breaker_status(legacy, now=1_797_839_200.0)
+            self.assertEqual(legacy_cb["state"], "HALF-OPEN")
+            self.assertEqual(legacy_cb["cooldown_remaining_s"], 0)
+
+            # 4. At t0 + 30s -> HALF-OPEN runs lightweight health_prober; failure applies exponential backoff (60s -> 120s -> PAUSED)
+            def failing_health_probe(target, **_kw):
+                return {"ok": False, "status_code": 200, "latency_ms": 4500, "error": "Recovery probe slow (4500ms > 3000ms)", "url": target}
+
+            r1 = probe_loop.run_probe_pass(
+                target="http://10.211.55.10:8080",
+                state_path=state_file,
+                scope_policy=self._lab_policy(),
+                executor=slow_exec,
+                health_prober=failing_health_probe,
+                now=t0 + 30.0,
+            )
+            self.assertTrue(r1["circuit_open"])
+            self.assertFalse(r1["manual_resume"])
+            self.assertEqual(r1["retry_count"], 1)
+            self.assertEqual(r1["cooldown_remaining_s"], 60)
+
+            r2 = probe_loop.run_probe_pass(
+                target="http://10.211.55.10:8080",
+                state_path=state_file,
+                scope_policy=self._lab_policy(),
+                executor=slow_exec,
+                health_prober=failing_health_probe,
+                now=t0 + 30.0 + 60.0,
+            )
+            self.assertTrue(r2["circuit_open"])
+            self.assertFalse(r2["manual_resume"])
+            self.assertEqual(r2["retry_count"], 2)
+            self.assertEqual(r2["cooldown_remaining_s"], 120)
+
+            # 3rd consecutive recovery failure hits max_retries=3 -> PAUSED (MANUAL RESUME)
+            r3 = probe_loop.run_probe_pass(
+                target="http://10.211.55.10:8080",
+                state_path=state_file,
+                scope_policy=self._lab_policy(),
+                executor=slow_exec,
+                health_prober=failing_health_probe,
+                now=t0 + 30.0 + 60.0 + 120.0,
+            )
+            self.assertTrue(r3["circuit_open"])
+            self.assertTrue(r3["manual_resume"])
+            self.assertEqual(probe_loop.get_circuit_breaker_status(r3["state"], now=t0 + 9999.0)["state"], "PAUSED")
+
+            # 5. HALF-OPEN -> CLOSED when lightweight health probe succeeds
+            st = probe_loop.load_probe_state(state_file)
+            st.update({
+                "circuit_manual_resume": False,
+                "circuit_retry_count": 1,
+                "circuit_opened_at": t0,
+                "circuit_cooldown_until": t0 + 30.0,
+            })
+            probe_loop.save_probe_state(st, state_file)
+
+            def ok_health_probe(target, **_kw):
+                return {"ok": True, "status_code": 200, "latency_ms": 140, "error": None, "url": target}
+
+            def ok_exec(item_id, target, **_kw):
+                return {
+                    "ok": True,
+                    "blocked": False,
+                    "item_id": item_id,
+                    "target": target,
+                    "incidents": {"created": [], "updated": [], "reopened": []},
+                    "mitigated": [],
+                    "upgrade_requests": [],
+                    "health_events": [{"status_code": 200, "latency_ms": 150}],
+                }
+
+            rec = probe_loop.run_probe_pass(
+                target="http://10.211.55.10:8080",
+                state_path=state_file,
+                scope_policy=self._lab_policy(),
+                executor=ok_exec,
+                health_prober=ok_health_probe,
+                now=t0 + 35.0,
+            )
+            self.assertTrue(rec["ok"])
+            self.assertFalse(rec["circuit_open"])
+            self.assertEqual(rec["state"]["circuit_retry_count"], 0)
+            self.assertIsNone(rec["state"]["circuit_opened_at"])
+
 
 if __name__ == "__main__":
     unittest.main()
