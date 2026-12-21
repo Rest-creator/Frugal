@@ -173,6 +173,12 @@ class LiveTelemetryEngine:
         self.activity_started_at: float | None = None
         self.last_finding_ts: float = 0.0
         self.last_report_path: str = ""
+        self.last_report_updated: str = ""
+        self.scan_running: bool = False
+        self.verify_running: bool = False
+        self.last_baseline: dict[str, Any] | None = None
+        self.false_positives: list[dict[str, Any]] = []
+        self.session_checks: list[dict[str, str]] = []
 
         # Real rolling 60s samples for RPS + persisted latency history for Braille graph
         self.latency_samples: deque[tuple[float, int, int]] = deque(maxlen=600)
@@ -512,6 +518,23 @@ class LiveTelemetryEngine:
         # Deduplicated incident ledger
         self.incidents = incident_ledger.query_incidents(ledger_path=self.ctx.ledger_path)
 
+        # Live domain security_report.md path and timestamp
+        try:
+            from reporter import security_report  # noqa: E402
+
+            if self.target_display and self.target_display != "UNCONFIGURED":
+                rep_p = security_report.domain_report_path(self.target_display)
+                self.last_report_path = str(rep_p)
+                if rep_p.is_file():
+                    self.last_report_updated = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(rep_p.stat().st_mtime))
+                else:
+                    self.last_report_updated = "not generated yet"
+            else:
+                self.last_report_path = ""
+                self.last_report_updated = ""
+        except Exception:
+            pass
+
         # Dynamic arsenal registry -> preserve live per-tool execution states
         self.arsenal_items = arsenal_registry.list_arsenal(
             default_dir=self.ctx.arsenal_default_dir,
@@ -655,17 +678,18 @@ class LiveTelemetryEngine:
                 self.igm.banner = "IDLE — No pending upgrade request"
 
     def _emit_startup_summary(self) -> None:
-        iem_str = f"SEALED ({self.iem_intact}/{self.iem_total})" if self.iem_ok else f"FAILED ({len(self.iem_problems)} issue(s))"
-        self.emit(
-            "ℹ",
-            "FRUGAL",
-            f"Live console initialized · Target={self.target_display} ({self.scope_status}) · IEM={iem_str} · Arsenal={len(self.arsenal_items)} items · Incidents={len(self.incidents)}",
-            "cyan" if self.iem_ok and self.scope_status == "OK" else "amber",
-        )
+        if self.scope_status != "OK":
+            self.emit("✖", "SCOPE", f"{self.scope_status}: {self.scope_reason} Use `/target <url>`.", "red")
+        else:
+            open_n = sum(1 for i in self.incidents if str(i.get("status", "open")).lower() == "open")
+            self.emit(
+                "ℹ",
+                "READY",
+                f"Target {self.target_display} · {open_n} open finding(s) · press 's' to scan, 'v' to verify.",
+                "cyan",
+            )
         if not self.iem_ok:
             self.record_error("IEM", f"Protected benchmark integrity check FAILED ({len(self.iem_problems)} problem(s))", "\n".join(self.iem_problems))
-        if self.scope_status != "OK":
-            self.emit("✖", "SCOPE", f"{self.scope_status}: {self.scope_reason} Use `/target set <url_or_host>`.", "red")
 
     def ingest_probe_outcome(self, outcome: dict[str, Any]) -> None:
         """Fallback ingestion when a custom/test executor bypasses `on_telemetry`."""
@@ -788,6 +812,12 @@ class LiveTelemetryEngine:
             return f"CB PAUSED ({kind_lbl})", detail, tone, elapsed_s
         if self.circuit_state == "HALF-OPEN" and not self.active_tool_id:
             return "CB HALF-OPEN", "running single recovery probe", "igm", elapsed_s
+        if self.scan_running:
+            ep = self.active_target or self.target_display
+            return "SCANNING", f"{elapsed_s}s • verifying {ep}", "probe", elapsed_s
+        if self.verify_running:
+            ep = self.active_step_label or self.target_display
+            return "VERIFYING", f"{elapsed_s}s • {ep}", "probe", elapsed_s
         if self.scope_status != "OK":
             return "SCOPE HALTED", self.scope_reason, "alert", elapsed_s
         if self.igm.running or self.ctx.phase in ("igm", "iem"):

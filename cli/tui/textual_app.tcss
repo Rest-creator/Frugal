@@ -1,4 +1,4 @@
-/* FRUGAL V1.4 — Transparent High-Contrast Cyber TUI Theme
+/* FRUGAL — Clean Findings-First Transparent TUI Theme
  * Uses `ansi_default` / `transparent` backgrounds so the user's native
  * terminal background and transparency show through cleanly.
  */
@@ -14,7 +14,7 @@ Screen {
     layout: vertical;
 }
 
-/* 1. Full-width single-line Header Bar */
+/* 1. Compact 1-Line Header Bar */
 #header-bar {
     height: 1;
     width: 100%;
@@ -33,12 +33,6 @@ Screen {
 
 #hdr-center-left {
     width: 2fr;
-    content-align: center middle;
-    background: transparent;
-}
-
-#hdr-center-right {
-    width: 1fr;
     content-align: center middle;
     background: transparent;
 }
@@ -65,65 +59,17 @@ Screen {
     border: round #22D3EE;
 }
 
-/* 2. Pane 1: Probe Telemetry & Live Swarm Heartbeat */
-#pane-telemetry {
-    height: 16;
-    min-height: 13;
-    width: 100%;
-    layout: vertical;
-    background: transparent;
-    border-title-color: #22D3EE;
-}
-
-#telemetry-top {
-    height: 8;
-    width: 100%;
-    layout: horizontal;
-    background: transparent;
-}
-
-#oscilloscope-box {
-    width: 2fr;
-    height: 100%;
-    background: transparent;
-    padding-right: 1;
-}
-
-#avatar-box {
-    width: 1fr;
-    height: 100%;
-    background: transparent;
-    border-left: solid #334155;
-    padding-left: 1;
-}
-
-#swarm-scroll {
-    height: 6;
-    width: 100%;
-    background: transparent;
-    border-top: solid #334155;
-    scrollbar-color: #475569;
-    scrollbar-background: ansi_default;
-    scrollbar-background-hover: ansi_default;
-    scrollbar-background-active: ansi_default;
-}
-
-#swarm-matrix {
-    width: 100%;
-    background: transparent;
-}
-
-/* 3. Middle Row: Pane 2 (55%) + Pane 3 (45%) */
-#mid-row {
+/* 2. Primary Workspace: Left (Verified Findings, 62%) + Right (Status & Report, 38%) */
+#main-row {
     height: 1fr;
-    min-height: 11;
+    min-height: 14;
     width: 100%;
     layout: horizontal;
     background: transparent;
 }
 
 #pane-incidents {
-    width: 55%;
+    width: 62%;
     height: 100%;
     layout: vertical;
     background: transparent;
@@ -133,7 +79,6 @@ Screen {
 #incident-badges {
     height: 1;
     width: 100%;
-    margin-bottom: 0;
     background: transparent;
 }
 
@@ -169,20 +114,28 @@ Screen {
 #incident-footer {
     height: 1;
     width: 100%;
-    color: #22D3EE;
+    color: #94A3B8;
     background: transparent;
     border-top: solid #334155;
 }
 
-#pane-arsenal {
-    width: 45%;
+/* Secondary Right Pane: Claude-style Status + Session Checks + Report Status */
+#pane-status {
+    width: 38%;
     height: 100%;
     layout: vertical;
     background: transparent;
     border-title-color: #22C55E;
 }
 
-#arsenal-scroll {
+#status-widget {
+    height: 3;
+    width: 100%;
+    background: transparent;
+    border-bottom: solid #334155;
+}
+
+#checks-scroll {
     height: 1fr;
     width: 100%;
     background: transparent;
@@ -192,16 +145,24 @@ Screen {
     scrollbar-background-active: ansi_default;
 }
 
-#arsenal-body {
+#checks-body {
     width: 100%;
     background: transparent;
 }
 
-/* 4. Opt-in AI Interpreter Panel (hidden by default) */
+#report-status {
+    height: 4;
+    width: 100%;
+    background: transparent;
+    border-top: solid #334155;
+    padding-top: 0;
+}
+
+/* 3. Opt-in AI Interpreter Panel (hidden by default until 'a' or '/ai') */
 #pane-ai {
     display: none;
-    height: 12;
-    min-height: 8;
+    height: 11;
+    min-height: 7;
     width: 100%;
     background: transparent;
     border: round #22D3EE;
@@ -230,13 +191,14 @@ Screen {
     color: #E2E8F0;
 }
 
-/* 5. Pane 4: Live Event Stream & Autonomous Action Log */
+/* 4. Compact Bottom Activity Log (4-6 lines max) */
 #pane-events {
-    height: 9;
-    min-height: 6;
+    height: 6;
+    min-height: 5;
+    max-height: 7;
     width: 100%;
     background: transparent;
-    border-title-color: #E2E8F0;
+    border-title-color: #94A3B8;
 }
 
 #event-log {
@@ -258,7 +220,7 @@ Screen {
     dock: bottom;
     margin-bottom: 1;
     margin-left: 2;
-    width: 72;
+    width: 74;
     max-height: 10;
     background: ansi_default;
     border: round #22D3EE;
@@ -299,7 +261,7 @@ Screen {
     color: #FFFFFF;
 }
 
-/* Detail Inspection Modal */
+/* Detail Inspection Modal (with [v] Verify now & [c] Copy actions) */
 DetailModal {
     align: center middle;
     background: transparent;
@@ -346,10 +308,15 @@ DetailModal {
 #modal-actions Button {
     margin-left: 1;
     height: 3;
-    min-width: 18;
+    min-width: 16;
     background: ansi_default;
     border: round #22D3EE;
     color: #22D3EE;
+}
+
+#modal-actions Button#modal-verify-btn {
+    border: round #22C55E;
+    color: #22C55E;
 }
 
 #modal-actions Button#modal-close-btn {

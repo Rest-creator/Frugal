@@ -336,14 +336,26 @@ def test_textual_cb_live_countdown_ticks_down_and_cb_reset_works(tmp_path: Path)
 
 @pytest.mark.skipif(not HAS_TEXTUAL, reason="textual not installed in this interpreter")
 def test_textual_autocomplete_supports_upgrade_and_errors() -> None:
-    assert any(tok == "/upgrade" for tok, _ in match_textual_autocomplete("/up"))
+    assert any(tok == "/scan" for tok, _ in match_textual_autocomplete("/sc"))
+    assert any(tok == "/verify" for tok, _ in match_textual_autocomplete("/ve"))
+    assert any(tok == "/igm" for tok, _ in match_textual_autocomplete("/ig"))
     assert apply_textual_tab_completion("/err") == "/errors "
-    assert apply_textual_tab_completion("/upgrade ev") == "/upgrade eval "
+    assert apply_textual_tab_completion("/igm ev") == "/igm eval "
 
 
 @pytest.mark.skipif(not HAS_TEXTUAL, reason="textual not installed in this interpreter")
-def test_textual_app_empty_state_honest_display(tmp_path: Path) -> None:
+def test_textual_app_empty_state_honest_display_and_no_igm_clutter(tmp_path: Path) -> None:
     ctx = _make_empty_ctx(tmp_path)
+    # Seed a pending UPGRADE_REQUEST to prove ZERO IGM clutter appears on main view
+    (ctx.candidates_dir / "UPGRADE_REQUEST-deadbeef0001.json").write_text(json.dumps({
+        "request_id": "UPGRADE_REQUEST-deadbeef0001",
+        "target": "http://10.211.55.10:8080",
+        "arsenal_item_id": "http_endpoint_enum",
+        "friction_type": "rate_limited",
+        "evidence_summary": "429",
+        "suggested_upgrade_kind": "tool_profile",
+        "status": "open",
+    }))
     app = FrugalTextualApp(ctx=ctx)
 
     async def _run() -> None:
@@ -351,15 +363,98 @@ def test_textual_app_empty_state_honest_display(tmp_path: Path) -> None:
             await pilot.pause(0.1)
             hdr = str(app.query_one("#hdr-left", Static).render())
             assert "UNCONFIGURED" in hdr
-            arsenal = str(app.query_one("#arsenal-body", Static).render())
-            assert "No pending upgrade request" in arsenal
-            assert "No deployments recorded" in arsenal
+            checks = str(app.query_one("#checks-body", Static).render())
+            assert "Idle — press 's'" in checks
+            assert "UPGRADE_REQUEST" not in checks
+            # Explicit `/igm` opens IGM modal on demand
+            await pilot.press("slash")
+            await pilot.pause(0.05)
+            for ch in "igm":
+                await pilot.press(ch)
+            await pilot.press("enter")
+            await pilot.pause(0.1)
+            assert isinstance(app.screen, DetailModal)
+            await pilot.press("escape")
+            await pilot.pause(0.05)
             # Press `e` opens empty errors modal
             await pilot.press("e")
             await pilot.pause(0.05)
             assert isinstance(app.screen, DetailModal)
             await pilot.press("escape")
             await pilot.pause(0.05)
+            await pilot.press("q")
+
+    asyncio.run(_run())
+    assert app.return_code == 0
+
+
+@pytest.mark.skipif(not HAS_TEXTUAL, reason="textual not installed in this interpreter")
+def test_textual_app_findings_first_scan_false_pos_toggle_and_verify(tmp_path: Path) -> None:
+    from prober.verifier import HttpResponse
+
+    spa_html = "<!doctype html><html><body><div id='root'></div><script src='/app.js'></script></body></html>"
+    patched = {"hsts": False}
+
+    def fake_fetch(url: str, method: str = "GET", headers=None, timeout_s: float = 10.0) -> HttpResponse:
+        if "frugal-check" in url:
+            return HttpResponse(url, 200, {"content-type": "text/html"}, "text/html", spa_html, 18)
+        hdrs = {
+            "content-type": "text/html",
+            "x-content-type-options": "nosniff",
+            "x-frame-options": "DENY",
+        }
+        if patched["hsts"]:
+            hdrs["strict-transport-security"] = "max-age=31536000; includeSubDomains"
+        return HttpResponse(url, 200, hdrs, "text/html", spa_html, 22)
+
+    ctx = _make_configured_ctx(tmp_path, target_url="https://app.example.test")
+    app = FrugalTextualApp(ctx=ctx, url_fetcher=fake_fetch)
+
+    async def _run() -> None:
+        async with app.run_test(size=(132, 40)) as pilot:
+            await pilot.pause(0.1)
+            # Press 's' -> runs verified scan with soft-404 baseline
+            await pilot.press("s")
+            await pilot.pause(0.45)
+
+            assert len(app.engine.incidents) == 2
+            assert {i["vuln_class"] for i in app.engine.incidents} == {"missing_csp", "missing_hsts"}
+            assert len(app.engine.false_positives) == 4
+            footer = str(app.query_one("#incident-footer", Static).render())
+            assert "4 soft-404 false positive(s) suppressed" in footer
+
+            # Default list shows ONLY the 2 CONFIRMED incidents
+            lv = app.query_one("#incident-list", ListView)
+            assert len(lv.children) == 2
+
+            # Press 'f' -> toggles suppressed false positives visible (2 + 4 = 6 rows)
+            await pilot.press("f")
+            await pilot.pause(0.1)
+            assert len(lv.children) == 6
+            await pilot.press("f")
+            await pilot.pause(0.1)
+            assert len(lv.children) == 2
+
+            # Select missing_hsts and press 'v' after patching -> transitions OPEN -> MITIGATED
+            hsts_idx = next(idx for idx, inc in enumerate(app.engine.incidents) if inc["vuln_class"] == "missing_hsts")
+            lv.index = hsts_idx
+            app._selected_incident = app.engine.incidents[hsts_idx]
+            patched["hsts"] = True
+            await pilot.press("v")
+            await pilot.pause(0.45)
+
+            refreshed = incident_ledger.query_incidents(ledger_path=ctx.ledger_path)
+            by_rule = {i["vuln_class"]: i["status"] for i in refreshed}
+            assert by_rule["missing_hsts"] == "mitigated"
+            assert by_rule["missing_csp"] == "open"
+
+            # Press 'r' -> opens security_report.md preview modal
+            await pilot.press("r")
+            await pilot.pause(0.15)
+            assert isinstance(app.screen, DetailModal)
+            await pilot.press("escape")
+            await pilot.pause(0.05)
+
             await pilot.press("q")
 
     asyncio.run(_run())

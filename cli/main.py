@@ -356,15 +356,9 @@ def main(argv: list[str] | None = None) -> int:
             from .repl import run_session
 
             return run_session()
-        if getattr(args, "tui", False) or getattr(args, "curses", False):
-            from .tui import run_tui
+        from .tui import run_tui
 
-            return run_tui(use_curses=bool(getattr(args, "curses", False)))
-        if not (sys.stdin.isatty() and sys.stdout.isatty()):
-            from .repl.session import run_session
-
-            return run_session()
-        return _print_cli_quickstart()
+        return run_tui(use_curses=bool(getattr(args, "curses", False)))
     return int(args.func(args))
 
 
