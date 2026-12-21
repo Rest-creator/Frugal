@@ -17,6 +17,7 @@ from sandbox.runner import (  # noqa: E402,F401
     build_docker_command,
     detect_python_image,
     docker_available,
+    image_available,
     run_docker_tool,
     run_python_in_sandbox,
 )

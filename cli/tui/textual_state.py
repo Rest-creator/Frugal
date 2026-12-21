@@ -38,7 +38,7 @@ from sandbox import runner as sandbox_runner  # noqa: E402
 from .commands import TuiContext
 
 SPINNER_FRAMES: tuple[str, ...] = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
-AVATAR_ACTIVE_FRAMES: tuple[str, ...] = ("(-_•)", "(•_-)", "(-_◉)", "(◉_•)")
+CLAUDE_GLYPHS: tuple[str, ...] = ("·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢")
 
 
 @dataclass
@@ -47,7 +47,7 @@ class SwarmToolState:
     kind: str  # "profile" | "probe" | "chain"
     version: str
     source: str  # "default" | "upgraded"
-    status: str = "PENDING"  # "PENDING" | "EXECUTING" | "COMPLETE" | "ERROR"
+    status: str = "PENDING"  # "PENDING" | "EXECUTING" | "COMPLETE" | "TIMEOUT" | "ERROR"
     step_label: str = ""
     target_endpoint: str = ""
     findings_count: int = 0
@@ -159,7 +159,10 @@ class LiveTelemetryEngine:
         self.continuous_running: bool = False
         self.active_tool_id: str | None = None
         self.active_step_label: str = ""
+        self.active_target: str = ""
+        self.activity_started_at: float | None = None
         self.last_finding_ts: float = 0.0
+        self.last_report_path: str = ""
 
         # Real rolling 60s probe latencies: (monotonic_ts, latency_ms, status_code)
         self.latency_samples: deque[tuple[float, int, int]] = deque(maxlen=600)
@@ -348,6 +351,8 @@ class LiveTelemetryEngine:
             step = str(payload.get("step") or "")
             self.active_tool_id = sub_id
             self.active_step_label = step
+            self.active_target = target
+            self.activity_started_at = time.monotonic()
             for tid in {parent_id, sub_id}:
                 if tid in self.tool_states:
                     st = self.tool_states[tid]
@@ -369,6 +374,7 @@ class LiveTelemetryEngine:
             parent_id = str(payload.get("item_id") or "")
             sub_id = str(payload.get("sub_item_id") or parent_id)
             ok = bool(payload.get("ok"))
+            timed_out = bool(payload.get("timed_out"))
             elapsed_ms = int(payload.get("elapsed_ms", 0))
             findings = int(payload.get("findings", 0))
             err = payload.get("error")
@@ -378,16 +384,27 @@ class LiveTelemetryEngine:
             for tid in {parent_id, sub_id}:
                 if tid in self.tool_states:
                     st = self.tool_states[tid]
-                    st.status = "COMPLETE" if ok else "ERROR"
+                    if timed_out:
+                        st.status = "TIMEOUT"
+                    elif ok:
+                        st.status = "COMPLETE"
+                    else:
+                        st.status = "ERROR"
                     st.elapsed_ms = elapsed_ms
                     st.findings_count = findings
                     st.target_endpoint = target
                     st.error_summary = _summarize_error_line(str(err))[:96] if (not ok and err) else ""
-            if not ok and err:
+            if timed_out:
+                summary = _summarize_error_line(str(err or f"{sub_id} timed out"))
+                self.emit("⏱", "TIMEOUT", f"{sub_id} timed out ({elapsed_ms}ms, {findings} partial finding(s)): {summary}", "amber")
+            elif not ok and err:
                 self.record_error("SANDBOX", f"{sub_id} failed ({elapsed_ms}ms): {_summarize_error_line(str(err))}", str(err))
             if self.active_tool_id == sub_id:
                 self.active_tool_id = None
                 self.active_step_label = ""
+                self.active_target = ""
+                if not self.continuous_running and not self.igm.running:
+                    self.activity_started_at = None
 
     # --- Authoritative backend disk loader ---
 
@@ -684,24 +701,31 @@ class LiveTelemetryEngine:
         running = sum(1 for st in self.tool_states.values() if st.status == "EXECUTING")
         return running, len(self.tool_states)
 
-    def lifecycle_phrase(self) -> tuple[str, str]:
-        """Return (tag, phrase) directly driven by real active lifecycle state."""
+    def status_widget_state(self) -> tuple[str, str, str, int]:
+        """Return `(phase_label, detail_line, accent_tone, elapsed_s)` for the Claude-style status widget."""
+        elapsed_s = int(max(0.0, time.monotonic() - self.activity_started_at)) if self.activity_started_at else 0
         if self.circuit_state == "OPEN":
-            return "[ CIRCUIT OPEN ]", f"Circuit breaker OPEN: {self.circuit_reason}"
+            return "CIRCUIT OPEN", self.circuit_reason or "Breaker tripped", "alert", elapsed_s
         if self.scope_status != "OK":
-            return f"[ {self.scope_status} ]", self.scope_reason
+            return "SCOPE HALTED", self.scope_reason, "alert", elapsed_s
         if self.igm.running or self.ctx.phase in ("igm", "iem"):
             target = self.igm.request_id or self.igm.candidate_id or "upgrade"
-            return "[ EVALUATING UPG ]", f"Evaluating upgrade {target}"
+            return "IGM EVALUATING", f"{elapsed_s}s • {target}", "igm", elapsed_s
         if self.ctx.phase == "cycle":
-            return "[ AUTO CYCLE ]", "Running orchestrator/run_cycle.py"
+            return "AUTO CYCLE", f"{elapsed_s}s • orchestrator/run_cycle.py", "probe", elapsed_s
         if self.active_tool_id:
-            return "[ EXECUTING ]", f"Executing {self.active_tool_id} ({self.active_step_label or 'probe'})"
+            ep = self.active_target or self.target_display
+            return "SWARM PROBING", f"{elapsed_s}s • {self.active_tool_id} -> {ep}", "probe", elapsed_s
         if self.last_finding_ts and (time.monotonic() - self.last_finding_ts) < 5.0:
-            return "[ VERIFYING ]", "Verifying incident in ledger"
+            return "VERIFYING INCIDENT", f"ledger updated • {len(self.incidents)} total", "igm", elapsed_s
         if self.continuous_running:
-            return "[ AUTO LOOP ]", f"Continuous probing active -> {self.target_display}"
-        return "[ IDLE ]", "Watching perimeter — awaiting probe cycle"
+            return "AUTO LOOP", f"{elapsed_s}s • watching {self.target_display}", "probe", elapsed_s
+        return "IDLE", "awaiting probe cycle ('o' once, 'p' auto)", "idle", 0
+
+    def lifecycle_phrase(self) -> tuple[str, str]:
+        """Compatibility helper returning (tag, phrase) from `status_widget_state`."""
+        phase, detail, _tone, _elapsed = self.status_widget_state()
+        return f"[ {phase} ]", detail
 
     def severity_counts(self) -> dict[str, int]:
         counts = {"critical": 0, "high": 0, "medium": 0, "low": 0, "open": 0, "mitigated": 0}

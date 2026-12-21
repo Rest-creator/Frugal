@@ -167,11 +167,61 @@ def _default_profile_executor(
             errors.append(f"Unknown tool_id '{tid}' in profile '{item['id']}'")
             continue
         exe_path, _kind = tool.resolve_executable_for_target(target, ROOT)
+        cmd = [sys.executable, str(exe_path), target]
+        if tid == "nuclei":
+            angle_name = str(angle.get("angle_name") or angle.get("name") or "baseline-fast")
+            tags = angle.get("tags") or []
+            sev = angle.get("severity") or []
+            req_to = int(angle.get("timeout_s") or 5)
+            retries = int(angle.get("retries") or 1)
+            max_dur = min(timeout_s, int(angle.get("max_duration_s") or 25))
+            rl = max(1, int(round(float(angle.get("max_rps") or 2.0))))
+            conc = max(1, int(angle.get("concurrency") or 2))
+            cmd.extend([
+                "--angle-name", angle_name,
+                "--rate-limit", str(rl),
+                "--concurrency", str(conc),
+                "--timeout", str(req_to),
+                "--retries", str(retries),
+                "--max-duration", str(max_dur),
+            ])
+            if tags:
+                cmd.extend(["--tags", ",".join(str(t) for t in tags)])
+            if sev:
+                cmd.extend(["--severity", ",".join(str(s) for s in sev)])
+            proc_timeout = max_dur + 8
+        else:
+            proc_timeout = timeout_s
+
         try:
-            proc = subprocess.run([sys.executable, str(exe_path), target], cwd=str(ROOT), capture_output=True, text=True, timeout=timeout_s)
-        except (subprocess.TimeoutExpired, OSError) as exc:
+            proc = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True, timeout=proc_timeout)
+        except subprocess.TimeoutExpired as exc:
+            partial_out = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+            partial_err = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+            partial_findings = _parse_alert_lines(partial_out, tid, target, angle)
+            events.extend({"type": "finding", **f} for f in partial_findings)
+            stderr_tail = " ".join(partial_err.strip().splitlines()[-1:])[:180]
+            msg = f"{tid} TIMEOUT after {proc_timeout}s ({len(partial_findings)} partial finding(s))"
+            if stderr_tail:
+                msg += f": {stderr_tail}"
+            errors.append(msg)
+            events.append({"type": "timeout", "tool_id": tid, "detail": msg, "partial_findings": len(partial_findings)})
+            events.append({"type": "friction", "friction_type": "inconclusive_signal", "evidence_summary": msg, "suggested_upgrade_kind": "tool_profile"})
+            continue
+        except OSError as exc:
             errors.append(f"{tid}: {exc}")
             events.append({"type": "friction", "friction_type": "inconclusive_signal", "evidence_summary": f"{tid}: {exc}", "suggested_upgrade_kind": "tool_profile"})
+            continue
+
+        # Always capture any ALERT lines emitted even if exit code was 124 (timeout) or non-zero
+        parsed_findings = _parse_alert_lines(proc.stdout, tid, target, angle)
+        events.extend({"type": "finding", **f} for f in parsed_findings)
+
+        if proc.returncode == 124:
+            err_msg = (proc.stderr or "").strip()[:300] or f"{tid} timed out ({len(parsed_findings)} partial finding(s))"
+            errors.append(err_msg)
+            events.append({"type": "timeout", "tool_id": tid, "detail": err_msg, "partial_findings": len(parsed_findings)})
+            events.append({"type": "friction", "friction_type": "inconclusive_signal", "evidence_summary": f"{tid} on {target}: {err_msg}", "suggested_upgrade_kind": "tool_profile"})
             continue
         if proc.returncode != 0:
             err_msg = (proc.stderr or proc.stdout).strip()[:300]
@@ -179,9 +229,9 @@ def _default_profile_executor(
             ftype = "rate_limited" if "429" in err_msg else ("waf_blocked" if "403" in err_msg else ("auth_barrier" if "401" in err_msg else "inconclusive_signal"))
             events.append({"type": "friction", "friction_type": ftype, "evidence_summary": f"{tid} on {target}: {err_msg}", "suggested_upgrade_kind": "tool_profile"})
             continue
-        events.extend({"type": "finding", **f} for f in _parse_alert_lines(proc.stdout, tid, target, angle))
 
-    return {"ok": not errors, "error": "; ".join(errors) if errors else None, "events": events, "tool_ids": tool_ids}
+    timed_out = any(e.get("type") == "timeout" for e in events)
+    return {"ok": not errors, "timed_out": timed_out, "error": "; ".join(errors) if errors else None, "events": events, "tool_ids": tool_ids}
 
 
 def execute_arsenal_item(
@@ -201,6 +251,9 @@ def execute_arsenal_item(
     on_step: Callable[[str, str], None] | None = None,
     on_telemetry: Callable[[dict], None] | None = None,
     reconcile: bool = True,
+    report_dir: Path | None = None,
+    report_auto_write: bool | None = None,
+    report_update_mode: str | None = None,
 ) -> dict:
     """Execute one arsenal profile, probe, or chain with scope, ledger, and friction handling."""
     active_policy = scope_policy if scope_policy is not None else scope.load_scope(scope_path)
@@ -247,6 +300,7 @@ def execute_arsenal_item(
         executed_tools.update(res.get("tool_ids") or [sub_item["id"]])
         evs = list(res.get("events") or [])
         n_find = sum(1 for e in evs if e.get("type") == "finding")
+        is_timeout = bool(res.get("timed_out")) or any(e.get("type") == "timeout" for e in evs)
         step_health = [e for e in evs if e.get("type") == "health"]
         if on_telemetry:
             if step_health:
@@ -259,13 +313,14 @@ def execute_arsenal_item(
                         "status_code": int(hev.get("status_code", 0)),
                         "latency_ms": int(hev.get("latency_ms", 0)),
                     })
-            else:
+            elif not is_timeout and res.get("ok"):
+                # Only record measured runtime latency for healthy non-timeout runs so timeouts never skew latency avg
                 on_telemetry({
                     "kind": "health",
                     "item_id": sub_item["id"],
                     "parent_item_id": item["id"],
                     "url": sub_target,
-                    "status_code": 200 if res.get("ok") else 0,
+                    "status_code": 200,
                     "latency_ms": elapsed_ms,
                 })
             on_telemetry({
@@ -274,11 +329,16 @@ def execute_arsenal_item(
                 "sub_item_id": sub_item["id"],
                 "target": sub_target,
                 "ok": bool(res.get("ok")),
+                "timed_out": is_timeout,
                 "elapsed_ms": elapsed_ms,
                 "findings": n_find,
                 "error": str(res["error"]) if (not res.get("ok") and res.get("error")) else None,
             })
-        if not res.get("ok") and res.get("error"):
+        if is_timeout:
+            step_errors.append(str(res.get("error") or f"{sub_item['id']} timed out"))
+            if on_event:
+                on_event(f"⏱ {sub_item['id']} timeout ({elapsed_s:.1f}s) · {n_find} partial finding(s): {str(res.get('error') or '')[:120]}")
+        elif not res.get("ok") and res.get("error"):
             step_errors.append(str(res["error"]))
             if on_event:
                 on_event(f"✖ {sub_item['id']} error ({elapsed_s:.1f}s): {str(res['error'])[:120]}")
@@ -344,9 +404,37 @@ def execute_arsenal_item(
         )
         upgrade_requests.append({"request_id": rec["request_id"], "friction_type": rec["friction_type"], "action": action, "path": str(path)})
 
+    # Auto-update continuous domain-scoped agent-ready Markdown security report
+    auto_write = config.REPORT_AUTO_WRITE if report_auto_write is None else bool(report_auto_write)
+    upd_mode = (report_update_mode or config.REPORT_UPDATE_MODE).strip().lower()
+    had_finding_change = bool(
+        (ledger_summary.get("created") or [])
+        or (ledger_summary.get("updated") or [])
+        or (ledger_summary.get("reopened") or [])
+        or mitigated_ids
+    )
+    security_report_path: str | None = None
+    if auto_write and (upd_mode == "on_pass" or had_finding_change):
+        try:
+            from reporter import security_report  # noqa: E402
+
+            eff_report_dir = report_dir if report_dir is not None else (
+                ledger_path.parent if ledger_path != config.INCIDENTS_LEDGER_FILE else config.REPORT_DIR
+            )
+            rep = security_report.generate_domain_security_report(
+                target,
+                ledger_path=ledger_path,
+                scope_path=scope_path,
+                report_dir=eff_report_dir,
+            )
+            security_report_path = str(rep["path"])
+        except Exception:
+            security_report_path = None
+
     return {
         "ok": not step_errors, "blocked": False, "error": "; ".join(step_errors) if step_errors else None,
         "item_id": item_id, "target": target, "incidents": ledger_summary,
         "mitigated": mitigated_ids, "upgrade_requests": upgrade_requests,
         "health_events": health_events, "surfaces": discovered_surfaces,
+        "security_report_path": security_report_path,
     }

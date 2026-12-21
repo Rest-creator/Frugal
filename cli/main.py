@@ -82,6 +82,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--repl", action="store_true", help="Launch line-oriented interactive REPL instead of TUI.")
     parser.add_argument("--tui", action="store_true", help="Launch real-time Textual TUI (default in interactive terminals).")
     parser.add_argument("--curses", action="store_true", help="Use legacy stdlib curses TUI instead of Textual.")
+    parser.add_argument("--report-dir", default=None, help="Override base directory for domain security reports (default: ./reports).")
+    parser.add_argument("--no-auto-report", action="store_true", help="Disable automatic security_report.md updates on findings/passes.")
+    parser.add_argument("--report-update-mode", choices=("on_finding", "on_pass"), default=None, help="When to auto-update domain security_report.md.")
     sub = parser.add_subparsers(dest="command")
 
     sub.add_parser("status", help="Show coverage, open loopholes, pending approvals, and ready providers.").set_defaults(func=cmd_status)
@@ -187,9 +190,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_scan.add_argument("--json", action="store_true", help="Output raw JSON summary.")
     p_scan.set_defaults(func=cmd_scan)
 
-    p_rep = sub.add_parser("report", help="Print and save the full loophole & defense coverage report.")
+    p_rep = sub.add_parser("report", help="Print and save loophole & agent-ready domain security reports.")
     p_rep.add_argument("--json", action="store_true", help="Output raw JSON.")
     p_rep.add_argument("--no-write", action="store_true", help="Skip writing reports/loophole_summary.*.")
+    p_rep.add_argument("--security", action="store_true", help="Generate/export the agent-ready domain security_report.md.")
+    p_rep.add_argument("--domain", default=None, help="Target domain/URL for security_report.md.")
+    p_rep.add_argument("--report-dir", default=None, help="Override base report directory.")
+    p_rep.add_argument("--snapshot", action="store_true", help="Also write a timestamped snapshot copy.")
     p_rep.set_defaults(func=cmd_report)
 
     p_fix = sub.add_parser("fix", help="Generate and evaluate a fix for one finding.")
@@ -233,8 +240,17 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    import config  # noqa: E402
+
     parser = build_parser()
     args = parser.parse_args(argv)
+    if getattr(args, "report_dir", None):
+        config.REPORT_DIR = Path(args.report_dir)
+    if getattr(args, "no_auto_report", False):
+        config.REPORT_AUTO_WRITE = False
+    if getattr(args, "report_update_mode", None):
+        config.REPORT_UPDATE_MODE = args.report_update_mode
+
     if not args.command:
         if getattr(args, "repl", False):
             from .repl import run_session

@@ -15,6 +15,7 @@ import os
 import shutil
 import subprocess
 import sys
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -35,6 +36,34 @@ class DockerRunResult:
     stdout: str
     stderr: str
     error: str | None = None
+    timed_out: bool = False
+
+
+def _coerce_text(val: str | bytes | None) -> str:
+    if val is None:
+        return ""
+    if isinstance(val, bytes):
+        return val.decode("utf-8", errors="replace")
+    return str(val)
+
+
+def image_available(image: str) -> tuple[bool, str]:
+    """Fast local check (`docker image inspect`) so tools don't hang pulling missing images."""
+    docker_bin = shutil.which("docker")
+    if not docker_bin:
+        return False, "docker CLI not found in PATH"
+    try:
+        proc = subprocess.run(
+            [docker_bin, "image", "inspect", image],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, f"docker image inspect failed for {image}: {exc}"
+    if proc.returncode != 0:
+        return False, f"Docker image '{image}' is not pulled locally (run `docker pull {image}`)."
+    return True, image
 
 
 def docker_available() -> tuple[bool, str]:
@@ -118,6 +147,7 @@ def build_docker_command(
     read_only_rootfs: bool = True,
     tmpfs_spec: str = config.DEFAULT_SANDBOX_TMPFS_SPEC,
     user: str | None = None,
+    container_name: str | None = None,
 ) -> list[str]:
     """Assemble the hardened `docker run` argument vector."""
     cmd = [
@@ -131,6 +161,8 @@ def build_docker_command(
         f"--memory={memory}",
         f"--network={network_mode}",
     ]
+    if container_name:
+        cmd.extend(["--name", container_name])
     if user:
         cmd.extend(["--user", user])
     if read_only_rootfs:
@@ -216,6 +248,7 @@ def run_docker_tool(
     if not ok:
         return DockerRunResult(ok=False, returncode=-1, stdout="", stderr="", error=detail)
 
+    cname = f"frugal-sbx-{uuid.uuid4().hex[:10]}"
     cmd = build_docker_command(
         image,
         tool_args,
@@ -231,17 +264,24 @@ def run_docker_tool(
         read_only_rootfs=read_only_rootfs,
         tmpfs_spec=tmpfs_spec,
         user=user,
+        container_name=cname,
     )
 
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
+        # Best-effort stop orphaned container so it does not linger after timeout
+        try:
+            subprocess.run(["docker", "rm", "-f", cname], capture_output=True, text=True, timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
         return DockerRunResult(
             ok=False,
-            returncode=-1,
-            stdout="",
-            stderr="",
+            returncode=124,
+            stdout=_coerce_text(exc.stdout),
+            stderr=_coerce_text(exc.stderr),
             error=f"docker container timed out after {timeout}s ({image})",
+            timed_out=True,
         )
     except OSError as exc:
         return DockerRunResult(ok=False, returncode=-1, stdout="", stderr="", error=str(exc))

@@ -71,7 +71,7 @@ def _make_configured_ctx(tmp_path: Path, target_url: str = "http://10.211.55.10:
 
 
 def test_zero_mock_or_demo_references_in_tui_entrypoints() -> None:
-    forbidden = ("DEMO_INCIDENTS", "toggle_demo", "_seed_demo_state", "--demo", "hbca.tech")
+    forbidden = ("DEMO_INCIDENTS", "toggle_demo", "_seed_demo_state", "--demo", "hbca.tech", "(-_•)")
     targets = (
         ROOT / "cli" / "tui" / "textual_state.py",
         ROOT / "cli" / "tui" / "textual_app.py",
@@ -130,8 +130,8 @@ def test_engine_thread_safe_telemetry_and_error_capture(tmp_path: Path) -> None:
     })
     engine.step_tick()
     assert engine.tool_states["http_endpoint_enum"].status == "EXECUTING"
-    tag, phrase = engine.lifecycle_phrase()
-    assert "EXECUTING" in tag and "http_endpoint_enum" in phrase
+    phase, detail, tone, _elapsed = engine.status_widget_state()
+    assert phase == "SWARM PROBING" and "http_endpoint_enum" in detail and tone == "probe"
 
     engine.push_telemetry({
         "kind": "health",
@@ -336,6 +336,30 @@ def test_textual_app_live_probe_updates_all_panes_and_surfaces_sandbox_errors(tm
             assert len(app.engine.error_details) >= 1
             await pilot.press("e")
             await pilot.pause(0.05)
+            assert isinstance(app.screen, DetailModal)
+            await pilot.press("escape")
+            await pilot.pause(0.05)
+
+            # Verify structured TIMEOUT state renders separately from ERROR
+            app.engine.push_telemetry({
+                "kind": "tool_done",
+                "item_id": "web-auth-surface-low-and-slow",
+                "sub_item_id": "web-auth-surface-low-and-slow",
+                "target": "http://10.211.55.10:8080",
+                "ok": False,
+                "timed_out": True,
+                "elapsed_ms": 25000,
+                "findings": 0,
+                "error": "nuclei TIMEOUT after 25s (0 partial finding(s))",
+            })
+            await pilot.pause(0.3)
+            assert app.engine.tool_states["web-auth-surface-low-and-slow"].status == "TIMEOUT"
+
+            # Verify `/report` slash command generates security_report.md and opens preview modal
+            await pilot.press("slash")
+            await pilot.pause(0.05)
+            await pilot.press("r", "e", "p", "tab", "enter")
+            await pilot.pause(0.25)
             assert isinstance(app.screen, DetailModal)
             await pilot.press("escape")
             await pilot.pause(0.05)

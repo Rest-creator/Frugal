@@ -6,6 +6,7 @@ constants or drift out of sync.
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -33,6 +34,20 @@ PROBE_STATE_FILE = ROOT / "orchestrator" / "probe_state.json"
 REPORTS_DIR = ROOT / "reports"
 INCIDENTS_LEDGER_FILE = REPORTS_DIR / "incidents.jsonl"
 INCIDENTS_MD_FILE = REPORTS_DIR / "incidents.md"
+
+# Continuous domain-scoped agent-ready Markdown reports
+REPORT_DIR = Path(os.environ.get("FRUGAL_REPORT_DIR", str(REPORTS_DIR)))
+REPORT_AUTO_WRITE = os.environ.get("FRUGAL_REPORT_AUTO_WRITE", "1").strip().lower() not in (
+    "0",
+    "false",
+    "no",
+    "off",
+)
+REPORT_UPDATE_MODE = (
+    os.environ.get("FRUGAL_REPORT_UPDATE_MODE", "on_finding").strip().lower()
+    if os.environ.get("FRUGAL_REPORT_UPDATE_MODE", "on_finding").strip().lower() in ("on_finding", "on_pass")
+    else "on_finding"
+)
 
 # Active probing arsenal (default tracked, live gitignored per ADR-008)
 ARSENAL_DEFAULT_DIR = ROOT / "arsenal" / "default"

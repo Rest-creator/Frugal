@@ -2,13 +2,17 @@
 """Frugal Docker-backed Nuclei Live Web Vulnerability & Misconfig Scanner wrapper.
 
 Runs `projectdiscovery/nuclei:latest` against a target URL (HTTP/HTTPS)
-focused on non-destructive header, TLS, CORS, exposure, and misconfiguration
-templates. Caches templates in `frugal-nuclei-templates`.
+with strict angle-aware rate limits, request timeouts, scoped tags, and
+graceful partial-finding capture on timeout (exit code 124).
 
-Usage: scan.py <http-or-https-url>
+Usage:
+  scan.py <http-or-https-url> [--angle-name baseline-fast] [--tags headers,cors,ssl]
+          [--severity low,medium,high,critical] [--rate-limit 2] [--concurrency 2]
+          [--timeout 5] [--retries 1] [--max-duration 25]
 """
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 from pathlib import Path
@@ -22,6 +26,10 @@ import scope  # noqa: E402
 
 IMAGE = "projectdiscovery/nuclei:latest"
 CACHE_VOLUME = ("frugal-nuclei-templates", "/root/nuclei-templates")
+
+FAST_ANGLE_TAGS = ("headers", "cors", "ssl")
+DEFAULT_TAGS = ("headers", "cors", "ssl", "misconfig")
+DEFAULT_SEVERITY = ("low", "medium", "high", "critical")
 
 
 def parse_nuclei_jsonl(raw_output: str) -> list[dict]:
@@ -48,7 +56,69 @@ def parse_nuclei_jsonl(raw_output: str) -> list[dict]:
     return findings
 
 
-def analyze(target_url: str, scope_policy: dict | None = None) -> tuple[int, list[dict], str | None]:
+def build_nuclei_args(
+    target_url: str,
+    *,
+    angle_name: str = "baseline-fast",
+    tags: list[str] | tuple[str, ...] | None = None,
+    severity: list[str] | tuple[str, ...] | None = None,
+    rate_limit: int = 2,
+    concurrency: int = 2,
+    req_timeout_s: int = 5,
+    retries: int = 1,
+) -> list[str]:
+    """Assemble tightly bounded Nuclei CLI arguments tailored to the active angle."""
+    is_fast = "fast" in (angle_name or "").lower()
+    if is_fast:
+        chosen_tags = [t for t in (tags or FAST_ANGLE_TAGS) if t != "exposure"] or list(FAST_ANGLE_TAGS)
+        eff_timeout = min(req_timeout_s, 5)
+        eff_retries = min(retries, 1)
+    else:
+        chosen_tags = list(tags or DEFAULT_TAGS)
+        eff_timeout = min(req_timeout_s, 8)
+        eff_retries = min(retries, 1)
+
+    chosen_sev = list(severity or DEFAULT_SEVERITY)
+    eff_rl = max(1, int(rate_limit))
+    eff_conc = max(1, int(concurrency))
+
+    return [
+        "-u",
+        target_url,
+        "-jsonl",
+        "-silent",
+        "-duc",
+        "-no-interactsh",
+        "-severity",
+        ",".join(chosen_sev),
+        "-tags",
+        ",".join(chosen_tags),
+        "-timeout",
+        str(eff_timeout),
+        "-retries",
+        str(eff_retries),
+        "-rate-limit",
+        str(eff_rl),
+        "-c",
+        str(eff_conc),
+        "-mhe",
+        "5",
+    ]
+
+
+def analyze(
+    target_url: str,
+    scope_policy: dict | None = None,
+    *,
+    angle_name: str = "baseline-fast",
+    tags: list[str] | tuple[str, ...] | None = None,
+    severity: list[str] | tuple[str, ...] | None = None,
+    rate_limit: int = 2,
+    concurrency: int = 2,
+    req_timeout_s: int = 5,
+    retries: int = 1,
+    max_duration_s: int = 25,
+) -> tuple[int, list[dict], str | None]:
     if not target_url.startswith(("http://", "https://")):
         return 2, [], f"nuclei requires an http:// or https:// URL (got: {target_url})"
 
@@ -56,52 +126,88 @@ def analyze(target_url: str, scope_policy: dict | None = None) -> tuple[int, lis
     if not allowed:
         return 2, [], f"SCOPE BLOCKED: {reason}"
 
+    img_ok, img_detail = docker_runner.image_available(IMAGE)
+    if not img_ok:
+        return 3, [], img_detail
+
+    tool_args = build_nuclei_args(
+        target_url,
+        angle_name=angle_name,
+        tags=tags,
+        severity=severity,
+        rate_limit=rate_limit,
+        concurrency=concurrency,
+        req_timeout_s=req_timeout_s,
+        retries=retries,
+    )
+    container_timeout = max(10, min(int(max_duration_s), 45))
+
     res = docker_runner.run_docker_tool(
         IMAGE,
-        [
-            "-u",
-            target_url,
-            "-jsonl",
-            "-silent",
-            "-severity",
-            "low,medium,high,critical",
-            "-tags",
-            "headers,misconfig,exposure,cors,ssl",
-            "-timeout",
-            "10",
-            "-retries",
-            "1",
-        ],
+        tool_args,
         cache_volume=CACHE_VOLUME,
         network_mode="bridge",
         target=target_url,
         scope_policy=scope_policy,
-        timeout=240,
+        timeout=container_timeout,
     )
+    partial_hits = parse_nuclei_jsonl(res.stdout)
+    if res.timed_out:
+        stderr_hint = " ".join((res.stderr or "").strip().splitlines()[-1:])[:160]
+        detail = f"TIMEOUT after {container_timeout}s ({len(partial_hits)} partial finding(s))"
+        if stderr_hint:
+            detail += f": {stderr_hint}"
+        return 124, partial_hits, detail
     if not res.ok:
-        return 2, [], res.error
+        return 2, partial_hits, res.error
     if res.returncode != 0:
         err = (res.stderr or res.stdout).strip().splitlines()[-1:] or ["nuclei exited non-zero"]
-        return res.returncode, [], err[0]
+        return res.returncode, partial_hits, err[0]
 
-    return 0, parse_nuclei_jsonl(res.stdout), None
+    return 0, partial_hits, None
+
+
+def _parse_cli(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Frugal Docker-backed Nuclei web scanner.")
+    parser.add_argument("target_url", help="Target http:// or https:// URL.")
+    parser.add_argument("--angle-name", default="baseline-fast")
+    parser.add_argument("--tags", default="")
+    parser.add_argument("--severity", default="")
+    parser.add_argument("--rate-limit", type=int, default=2)
+    parser.add_argument("--concurrency", type=int, default=2)
+    parser.add_argument("--timeout", type=int, default=5)
+    parser.add_argument("--retries", type=int, default=1)
+    parser.add_argument("--max-duration", type=int, default=25)
+    return parser.parse_args(argv)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 2:
-        print("usage: scan.py <http-or-https-url>")
-        sys.exit(1)
+    args = _parse_cli()
+    tags_list = [t.strip() for t in args.tags.split(",") if t.strip()] or None
+    sev_list = [s.strip() for s in args.severity.split(",") if s.strip()] or None
 
-    target_arg = sys.argv[1]
-    rc, hits, err = analyze(target_arg)
-    print(f"Frugal Nuclei Web Scanner [docker:{IMAGE}] (target={target_arg})\n")
-    if err:
-        print(f"  ERROR: {err}", file=sys.stderr)
-        sys.exit(rc or 1)
+    rc, hits, err = analyze(
+        args.target_url,
+        angle_name=args.angle_name,
+        tags=tags_list,
+        severity=sev_list,
+        rate_limit=args.rate_limit,
+        concurrency=args.concurrency,
+        req_timeout_s=args.timeout,
+        retries=args.retries,
+        max_duration_s=args.max_duration,
+    )
+    print(f"Frugal Nuclei Web Scanner [docker:{IMAGE}] (target={args.target_url})\n")
+    # Always flush any partial findings captured before timeout or non-zero exit
     if hits:
         for h in hits[:50]:
             print(f"  ALERT: [nuclei:{h['severity']}:{h['template_id']}] {h['name']} ({h['matched_at']})")
         if len(hits) > 50:
             print(f"  ... and {len(hits) - 50} more finding(s)")
-    else:
+    elif not err:
         print("  (none)")
+
+    if err:
+        prefix = "TIMEOUT" if rc == 124 else "ERROR"
+        print(f"  {prefix}: {err}", file=sys.stderr)
+        sys.exit(rc or 1)

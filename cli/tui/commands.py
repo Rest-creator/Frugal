@@ -51,6 +51,7 @@ class TuiContext:
     deploy_ledger_path: Path = config.DEPLOY_LEDGER_FILE
     arsenal_default_dir: Path = config.ARSENAL_DEFAULT_DIR
     arsenal_live_dir: Path = config.ARSENAL_LIVE_DIR
+    report_dir: Path | None = None
     latencies: list[int] = field(default_factory=list)
     pass_outcomes: dict[str, int] = field(default_factory=lambda: {"clean": 0, "incident": 0, "friction": 0, "error": 0})
     selected_verdict: dict | None = None
@@ -270,6 +271,35 @@ def _handle_deploy_gate(cmd: str, args: list[str], ctx: TuiContext) -> CommandRe
     return CommandResult(False, f"Usage: {cmd} <ID>")
 
 
+def _handle_report(args: list[str], ctx: TuiContext) -> CommandResult:
+    from reporter import security_report  # noqa: E402
+
+    sub = args[0].lower() if args else "show"
+    eff_report_dir = ctx.report_dir if ctx.report_dir is not None else (
+        ctx.ledger_path.parent if ctx.ledger_path != config.INCIDENTS_LEDGER_FILE else config.REPORT_DIR
+    )
+    snapshot = sub == "snapshot"
+    domain_arg = args[1] if (len(args) > 1 and sub in ("export", "show", "path", "snapshot")) else (
+        args[0] if (args and sub not in ("export", "show", "path", "snapshot")) else None
+    )
+    rep = security_report.generate_domain_security_report(
+        domain_arg,
+        ledger_path=ctx.ledger_path,
+        scope_path=ctx.scope_path,
+        probe_state_path=ctx.probe_state_path,
+        report_dir=eff_report_dir,
+        snapshot=snapshot,
+    )
+    path_str = str(rep["path"])
+    summary = f"Security report updated: {path_str} ({rep['open_count']} open, {rep['mitigated_count']} mitigated)"
+    if rep.get("snapshot_path"):
+        summary += f" · snapshot: {rep['snapshot_path'].name}"
+    if sub == "path":
+        return CommandResult(True, path_str)
+    content_lines = rep["path"].read_text(encoding="utf-8").splitlines()
+    return CommandResult(True, summary, f"Security Report: {rep['domain']}", content_lines)
+
+
 def execute_slash_command(raw: str, ctx: TuiContext) -> CommandResult:
     """Parse and execute one `/` command inside the btop TUI."""
     line = raw.strip()
@@ -299,6 +329,8 @@ def execute_slash_command(raw: str, ctx: TuiContext) -> CommandResult:
         return _handle_arsenal(args, ctx)
     if cmd in ("/upgrades", "/upgrade"):
         return _handle_upgrades(args, ctx)
+    if cmd == "/report":
+        return _handle_report(args, ctx)
     if cmd in ("/approve", "/deploy", "/rollback"):
         return _handle_deploy_gate(cmd, args, ctx)
     return CommandResult(False, f"Unknown command '{cmd}'. Press `/` or `/help`.")

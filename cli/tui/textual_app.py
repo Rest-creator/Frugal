@@ -37,7 +37,7 @@ from orchestrator import probe_loop, run_cycle as orchestrator_cycle
 from .braille import BRAILLE_BASE, BrailleCanvas
 from .commands import CommandResult, TuiContext, execute_slash_command, record_outcome_metrics
 from .textual_state import (
-    AVATAR_ACTIVE_FRAMES,
+    CLAUDE_GLYPHS,
     SPINNER_FRAMES,
     LiveTelemetryEngine,
     LogEvent,
@@ -47,6 +47,7 @@ from .widgets import SLASH_SPEC, fit_text, match_slash_autocomplete
 
 LIVE_SLASH_SPEC: tuple[tuple[str, str], ...] = SLASH_SPEC + (
     ("/upgrade", "alias for /upgrades (list | eval <REQ-id> | inspect <VID>)"),
+    ("/report", "show | export | path | snapshot (agent-ready domain security report)"),
     ("/errors", "open captured sandbox & backend tracebacks"),
 )
 
@@ -89,6 +90,15 @@ def match_textual_autocomplete(prefix: str, *, extra_ids: Sequence[str] = ()) ->
     if parts[0].lower() == "/upgrade":
         rebuilt = "/upgrades" + stripped[len("/upgrade") :]
         return match_slash_autocomplete(rebuilt, extra_ids=extra_ids)
+    if parts[0].lower() == "/report":
+        arg = "" if stripped.endswith(" ") else parts[-1].lower()
+        opts = (
+            ("show", "generate & preview security_report.md"),
+            ("export", "force-write domain security_report.md"),
+            ("path", "print current domain report path"),
+            ("snapshot", "write report + timestamped snapshot"),
+        )
+        return [(tok, desc) for tok, desc in opts if tok.startswith(arg)]
     return match_slash_autocomplete(prefix, extra_ids=extra_ids)
 
 
@@ -388,10 +398,12 @@ class FrugalTextualApp(App[int]):
 
     def _on_backend_event(self, message: str) -> None:
         low = message.lower()
-        if message.startswith("✖ ") and " error (" in message:
-            # Already captured with full traceback by `tool_done` telemetry event
+        if (message.startswith("✖ ") and " error (" in message) or (message.startswith("⏱ ") and " timeout (" in message):
+            # Already captured by `tool_done` telemetry event
             return
-        if any(k in low for k in ("error", "fail", "block", "traceback", "exception")):
+        if "timeout" in low or "timed out" in low:
+            self.engine.push_log("⏱", "TIMEOUT", message, "amber")
+        elif any(k in low for k in ("error", "fail", "block", "traceback", "exception")):
             self.engine.push_log("✖", "BACKEND", message, "red", full_error=message)
         elif any(k in low for k in ("finding", "incident", "inc-")):
             self.engine.push_log("★", "FINDING", message, "amber")
@@ -609,24 +621,36 @@ class FrugalTextualApp(App[int]):
         osc_text.append_text(sub)
         osc_widget.update(osc_text)
 
-        # Lifecycle-driven avatar & real counters
+        # Claude-Code-style minimal animated status widget & real counters
         av_widget = self.query_one("#avatar-box", Static)
-        is_active = bool(e.active_tool_id or e.continuous_running or e.igm.running or self.ctx.phase != "idle")
-        face = AVATAR_ACTIVE_FRAMES[(e.tick // 3) % len(AVATAR_ACTIVE_FRAMES)] if is_active else "(-_•)"
-        tag_lbl, phrase = e.lifecycle_phrase()
-        if "OPEN" in tag_lbl or "UNCONFIG" in tag_lbl or "OUT OF SCOPE" in tag_lbl:
-            tag_style = "bold #EF4444"
-        elif is_active:
-            tag_style = "bold #000000 on #22C55E" if (e.tick // 2) % 2 == 0 else "bold #22C55E"
-        else:
-            tag_style = "bold #64748B"
+        phase_label, detail_line, tone, _elapsed_s = e.status_widget_state()
+        is_active = tone != "idle"
+        pulse_phase = (e.tick // 2) % 2 == 0
+        glyph = CLAUDE_GLYPHS[e.tick % len(CLAUDE_GLYPHS)] if is_active else ("·" if (e.tick // 6) % 2 == 0 else "✢")
 
+        if tone == "probe":
+            glyph_style = "bold #22D3EE" if pulse_phase else "bold #22C55E"
+            phase_style = "bold #22D3EE" if pulse_phase else "bold #34D399"
+            detail_style = "#E2E8F0"
+        elif tone == "igm":
+            glyph_style = "bold #F59E0B" if pulse_phase else "bold #FACC15"
+            phase_style = "bold #FACC15"
+            detail_style = "#FDE68A"
+        elif tone == "alert":
+            glyph_style = "bold #EF4444" if pulse_phase else "bold #F97316"
+            phase_style = "bold #EF4444"
+            detail_style = "#FCA5A5"
+        else:
+            glyph_style = "#64748B"
+            phase_style = "bold #94A3B8"
+            detail_style = "#64748B"
+
+        max_detail_w = max(20, (av_widget.size.width or 38) - 6)
         av = Text()
-        av.append(f"  {face}  ", style="bold #22D3EE" if is_active else "#64748B")
-        av.append(tag_lbl, style=tag_style)
-        av.append("\n")
-        av.append(f"  {fit_text(phrase, max(24, (av_widget.size.width or 38) - 4), pad=False)}\n", style="#CBD5E1" if is_active else "#64748B")
-        av.append("  ────────────────────────────────\n", style="#1E293B")
+        av.append(f"  {glyph}  ", style=glyph_style)
+        av.append(f"{phase_label}\n", style=phase_style)
+        av.append(f"     {fit_text(detail_line, max_detail_w, pad=False)}\n", style=detail_style)
+        av.append("  ────────────────────────────────\n", style="#334155")
         av.append("  SWEEPS: ", style="#64748B")
         av.append(f"#{e.sweeps}", style="bold #FACC15" if e.sweeps else "#64748B")
         av.append(" | PROBES: ", style="#64748B")
@@ -679,6 +703,14 @@ class FrugalTextualApp(App[int]):
                     if tool.target_endpoint:
                         parts.append(tool.target_endpoint)
                     mat.append("- " + " · ".join(parts), style="#94A3B8")
+                elif tool.status == "TIMEOUT":
+                    mat.append("[⏱] ", style="bold #F59E0B")
+                    mat.append(f"{fit_text(tool.tool_id, 28)} ", style="bold #F59E0B")
+                    mat.append("[", style="#334155")
+                    mat.append("----------------", style="#F59E0B")
+                    mat.append("] ", style="#334155")
+                    mat.append("TIMEOUT   ", style="bold #F59E0B")
+                    mat.append(f"- {tool.error_summary or 'bounded timeout reached'}", style="#F59E0B")
                 elif tool.status == "ERROR":
                     mat.append("[✖] ", style="bold #EF4444")
                     mat.append(f"{fit_text(tool.tool_id, 28)} ", style="bold #EF4444")
@@ -795,6 +827,8 @@ class FrugalTextualApp(App[int]):
                     st_hex = "#FACC15"
                 elif run_st == "COMPLETE":
                     st_hex = "#22C55E"
+                elif run_st == "TIMEOUT":
+                    st_hex = "#F59E0B"
                 elif run_st == "ERROR":
                     st_hex = "#EF4444"
                 else:

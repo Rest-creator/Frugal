@@ -8,6 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import config
 import frugal_tui as tui
 
 from .common import ROOT, load_report_data, load_v1_runtime_summary, run_passthrough, section_header
@@ -133,12 +134,43 @@ def cmd_status(_args: argparse.Namespace) -> int:
 
 
 def cmd_report(args: argparse.Namespace) -> int:
+    if getattr(args, "security", False) or getattr(args, "domain", None) or getattr(args, "snapshot", False):
+        from reporter import security_report  # noqa: E402
+
+        rep_dir = Path(args.report_dir) if getattr(args, "report_dir", None) else config.REPORT_DIR
+        rep = security_report.generate_domain_security_report(
+            getattr(args, "domain", None),
+            report_dir=rep_dir,
+            snapshot=bool(getattr(args, "snapshot", False)),
+        )
+        if getattr(args, "json", False):
+            out = {k: (str(v) if isinstance(v, Path) else v) for k, v in rep.items()}
+            print(json.dumps(out, indent=2))
+            return 0
+        section_header(f"Agent-Ready Security Report  ·  {rep['domain']}")
+        print(f"  Path      : {rep['path']}")
+        if rep.get("snapshot_path"):
+            print(f"  Snapshot  : {rep['snapshot_path']}")
+        print(f"  Incidents : {rep['incident_count']} total ({rep['open_count']} open, {rep['mitigated_count']} mitigated)")
+        print()
+        return 0
+
     cmd = [sys.executable, str(ROOT / "reporter" / "loophole_report.py")]
     if args.json:
         cmd.append("--json")
     if args.no_write:
         cmd.append("--no-write")
-    return run_passthrough(cmd)
+    rc = run_passthrough(cmd)
+    if rc == 0 and not args.json and not args.no_write and config.REPORT_AUTO_WRITE:
+        try:
+            from reporter import security_report  # noqa: E402
+
+            rep_dir = Path(args.report_dir) if getattr(args, "report_dir", None) else config.REPORT_DIR
+            rep = security_report.generate_domain_security_report(report_dir=rep_dir)
+            print(f"Domain security report: {rep['path']}")
+        except Exception:
+            pass
+    return rc
 
 
 def cmd_fix(args: argparse.Namespace) -> int:
