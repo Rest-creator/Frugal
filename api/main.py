@@ -34,7 +34,9 @@ app.add_middleware(
 
 app.include_router(scout_router, dependencies=[Depends(require_api_key)])
 app.include_router(forge_router, dependencies=[Depends(require_api_key)])
-app.include_router(events_router, dependencies=[Depends(require_api_key)])
+# events_router checks the key itself (query param, not header — see
+# api/events.py) because browser WebSocket clients can't set a handshake header.
+app.include_router(events_router)
 
 
 @app.get("/api/health")

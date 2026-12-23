@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import secrets
 from pathlib import Path
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 import config
+from .auth import API_TOKEN
 from .scout import PROBE_RUNS_FILE
 
 router = APIRouter()
@@ -37,6 +39,13 @@ class _TailState:
 
 @router.websocket("/api/events")
 async def stream_events(ws: WebSocket):
+    # Browser WebSocket clients can't set custom headers on the handshake,
+    # so this route takes the key as a query param instead of the
+    # X-Frugal-Api-Key header every other route uses (see api/auth.py).
+    key = ws.query_params.get("key")
+    if not key or not secrets.compare_digest(key, API_TOKEN):
+        await ws.close(code=4401, reason="Missing or invalid API key.")
+        return
     await ws.accept()
     incidents = _TailState(config.INCIDENTS_LEDGER_FILE)
     probe_runs = _TailState(PROBE_RUNS_FILE)

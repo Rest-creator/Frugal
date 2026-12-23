@@ -1,0 +1,64 @@
+@import "tailwindcss";
+
+@theme {
+  /* Console surfaces — blue-leaning near-black, never flat #111. */
+  --color-bg: #0a0d12;
+  --color-surface: #121720;
+  --color-surface-raised: #161d28;
+  --color-line: #232b38;
+  --color-line-strong: #2f3b4c;
+
+  /* Text */
+  --color-ink: #d9e1ea;
+  --color-ink-dim: #7c8898;
+  --color-ink-faint: #4b5564;
+
+  /* Status colors — each tied to one meaning only, never decorative. */
+  --color-signal: #e8a33d; /* active / running / in-flight */
+  --color-signal-dim: #8a6530;
+  --color-verify: #4fb0a8; /* confirmed / evidence */
+  --color-verify-dim: #2d615d;
+  --color-critical: #e2574c; /* circuit-open / breach / critical severity */
+  --color-critical-dim: #7a332c;
+  --color-caution: #d9b64f; /* medium severity */
+  --color-muted: #5b6878; /* info / low severity, mitigated */
+
+  --font-display: "Space Grotesk", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    background-color: var(--color-bg);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    -webkit-font-smoothing: antialiased;
+  }
+  ::selection {
+    background: var(--color-signal-dim);
+    color: var(--color-ink);
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-line-strong) transparent;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-signal);
+    outline-offset: 2px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
