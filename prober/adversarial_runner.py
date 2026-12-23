@@ -320,6 +320,25 @@ def execute_arsenal_item(
         executed_tools.update(res.get("tool_ids") or [sub_item["id"]])
         evs = list(res.get("events") or [])
         n_find = sum(1 for e in evs if e.get("type") == "finding")
+        if on_telemetry:
+            for ev in evs:
+                et = ev.get("type")
+                if et == "finding":
+                    summary = str(ev.get("title") or ev.get("vuln_class") or "finding")
+                elif et == "friction":
+                    summary = str(ev.get("evidence_summary") or ev.get("friction_type") or "friction")
+                elif et == "surface":
+                    summary = str(ev.get("url") or "surface")
+                else:
+                    continue
+                on_telemetry({
+                    "kind": "fact_discovered",
+                    "fact_type": et,
+                    "tool_id": sub_item["id"],
+                    "parent_item_id": item["id"],
+                    "target": sub_target,
+                    "summary": summary[:200],
+                })
         is_timeout = bool(res.get("timed_out")) or any(e.get("type") == "timeout" for e in evs)
         is_missing_img = bool(res.get("missing_image")) or any(e.get("type") == "missing_image" for e in evs)
         fix_hint = res.get("fix_hint") or next((e.get("fix_hint") for e in evs if e.get("type") == "missing_image"), None)

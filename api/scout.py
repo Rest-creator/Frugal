@@ -197,12 +197,17 @@ def report(domain: str):
 
 @router.post("/probe/once")
 def probe_once(target: str | None = None, item: str | None = None):
+    """`probe once` exits non-zero whenever the pass itself reports
+    `ok: false` — e.g. a tool in the rotation timed out or hit scope-
+    clamped friction — which is a normal, informative outcome (surfaced to
+    the operator as a result), not a call failure. tolerate_nonzero=True
+    mirrors the fix already applied to /verify and /forge/upgrades/eval."""
     args = ["probe", "once"]
     if target:
         args += ["--target", target]
     if item:
         args += ["--item", item]
-    outcome = _call(args)
+    outcome = _call(args, tolerate_nonzero=True)
     _append_probe_run(target, item, outcome)
     return outcome
 

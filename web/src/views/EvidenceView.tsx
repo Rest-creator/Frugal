@@ -1,13 +1,28 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../lib/api";
-import type { ArsenalItem, EvidenceGraph, Incident, WsEvent } from "../lib/types";
+import type { ArsenalItem, EvidenceGraph, Incident, ToolEvent, WsEvent } from "../lib/types";
 import { EmptyState, Panel, SeverityBar, StatusPill } from "../components/ui";
 import { EvidenceGraphPanel } from "../components/EvidenceGraph";
 
-export function EvidenceView({ lastEvent }: { lastEvent: WsEvent | null }) {
+const ACTIVE_WINDOW_MS = 4000;
+
+const FACT_LABEL: Record<string, string> = {
+  finding: "finding",
+  friction: "friction",
+  surface: "surface",
+};
+
+export function EvidenceView({
+  lastEvent,
+  liveToolEvents,
+}: {
+  lastEvent: WsEvent | null;
+  liveToolEvents: ToolEvent[];
+}) {
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [arsenal, setArsenal] = useState<ArsenalItem[]>([]);
   const [graph, setGraph] = useState<EvidenceGraph | null>(null);
+  const [tick, setTick] = useState(0);
 
   const load = () => {
     api.getIncidents({ status: "open" }).then((d) => setIncidents(d as Incident[])).catch(() => {});
@@ -18,6 +33,33 @@ export function EvidenceView({ lastEvent }: { lastEvent: WsEvent | null }) {
   useEffect(() => {
     if (lastEvent?.type === "incident") load();
   }, [lastEvent]);
+
+  const facts = useMemo(
+    () => liveToolEvents.filter((e) => e.kind === "fact_discovered"),
+    [liveToolEvents],
+  );
+
+  // Node highlight pulses decay after ACTIVE_WINDOW_MS; re-tick on an
+  // interval while any fact is recent enough to still be "active" so the
+  // pulse actually clears instead of sticking until the next WS message.
+  useEffect(() => {
+    if (facts.length === 0) return;
+    const id = setInterval(() => setTick((t) => t + 1), 1000);
+    return () => clearInterval(id);
+  }, [facts.length]);
+
+  const activeNodeIds = useMemo(() => {
+    const now = Date.now();
+    const ids = new Set<string>();
+    for (const f of facts) {
+      if (now - f.ts * 1000 < ACTIVE_WINDOW_MS) {
+        if (f.tool_id) ids.add(f.tool_id);
+        if (f.parent_item_id) ids.add(f.parent_item_id);
+      }
+    }
+    return ids;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [facts, tick]);
 
   const byTarget = useMemo(() => {
     const groups = new Map<string, Incident[]>();
@@ -31,7 +73,23 @@ export function EvidenceView({ lastEvent }: { lastEvent: WsEvent | null }) {
 
   return (
     <div className="flex flex-col gap-4">
-      <EvidenceGraphPanel graph={graph} />
+      {facts.length > 0 ? (
+        <Panel title="Live facts · this pass">
+          <ul className="flex flex-col gap-1.5 max-h-[160px] overflow-y-auto">
+            {facts.slice(-15).reverse().map((f, i) => (
+              <li key={i} className="flex items-baseline gap-2 text-[11.5px] font-mono">
+                <span className="text-ink-faint w-16 shrink-0">
+                  {new Date(f.ts * 1000).toLocaleTimeString()}
+                </span>
+                <StatusPill tone="signal">{FACT_LABEL[f.fact_type as string] ?? f.fact_type}</StatusPill>
+                <span className="text-ink-dim shrink-0">{f.tool_id}</span>
+                <span className="text-ink truncate">{f.summary}</span>
+              </li>
+            ))}
+          </ul>
+        </Panel>
+      ) : null}
+      <EvidenceGraphPanel graph={graph} activeNodeIds={activeNodeIds} />
       <div className="grid grid-cols-[1fr_280px] gap-4 items-start">
       <Panel title={`Open evidence · ${incidents.length}`}>
         {incidents.length === 0 ? (

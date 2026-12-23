@@ -156,7 +156,9 @@ export default function App() {
                 onClearToolEvents={() => setToolEvents([])}
               />
             ) : null}
-            {tab === "evidence" ? <EvidenceView lastEvent={lastIncident} /> : null}
+            {tab === "evidence" ? (
+              <EvidenceView lastEvent={lastIncident} liveToolEvents={toolEvents} />
+            ) : null}
             {tab === "hypotheses" ? <HypothesesView /> : null}
             {tab === "incidents" ? <IncidentsView lastEvent={lastIncident} /> : null}
           </>

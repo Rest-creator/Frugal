@@ -9,14 +9,22 @@ const SEVERITY_RING: Record<string, string> = {
   info: "var(--color-muted)",
 };
 
-function Node({ node }: { node: EvidenceNode }) {
+function Node({ node, active }: { node: EvidenceNode; active?: boolean }) {
   const ring = node.max_severity ? SEVERITY_RING[node.max_severity] : "var(--color-line-strong)";
   return (
     <div
-      className="border rounded-sm px-3 py-2 min-w-[150px] bg-surface-raised"
-      style={{ borderColor: node.incident_count ? ring : "var(--color-line-strong)" }}
+      className={`border rounded-sm px-3 py-2 min-w-[150px] bg-surface-raised transition-shadow ${
+        active ? "animate-pulse" : ""
+      }`}
+      style={{
+        borderColor: active ? "var(--color-signal)" : node.incident_count ? ring : "var(--color-line-strong)",
+        boxShadow: active ? "0 0 0 1px var(--color-signal)" : "none",
+      }}
     >
-      <div className="font-mono text-[12px] text-ink truncate">{node.id}</div>
+      <div className="flex items-center gap-1.5">
+        <div className="font-mono text-[12px] text-ink truncate">{node.id}</div>
+        {active ? <span className="w-1.5 h-1.5 rounded-full bg-signal shrink-0" aria-label="active now" /> : null}
+      </div>
       <div className="text-[11px] text-ink-dim mt-0.5">
         {node.incident_count === 0
           ? "no findings yet"
@@ -38,9 +46,16 @@ function Arrow({ label }: { label: string }) {
   );
 }
 
-export function EvidenceGraphPanel({ graph }: { graph: EvidenceGraph | null }) {
+export function EvidenceGraphPanel({
+  graph,
+  activeNodeIds,
+}: {
+  graph: EvidenceGraph | null;
+  activeNodeIds?: Set<string>;
+}) {
   if (!graph) return null;
   const hasAnything = graph.chains.length > 0 || graph.unchained.length > 0;
+  const isActive = (id: string) => Boolean(activeNodeIds?.has(id));
 
   return (
     <Panel title="Evidence graph · tool chains and what they've found">
@@ -54,7 +69,7 @@ export function EvidenceGraphPanel({ graph }: { graph: EvidenceGraph | null }) {
               <div className="flex items-center overflow-x-auto pb-1">
                 {chain.nodes.map((node, i) => (
                   <div key={node.id} className="flex items-center">
-                    <Node node={node} />
+                    <Node node={node} active={isActive(node.id)} />
                     {chain.edges[i] ? <Arrow label={chain.edges[i].input_source} /> : null}
                   </div>
                 ))}
@@ -67,7 +82,7 @@ export function EvidenceGraphPanel({ graph }: { graph: EvidenceGraph | null }) {
               <div className="text-[12px] text-ink-dim mb-2">Standalone tools (not part of a defined chain)</div>
               <div className="flex gap-3 flex-wrap">
                 {graph.unchained.map((node) => (
-                  <Node key={node.id} node={node} />
+                  <Node key={node.id} node={node} active={isActive(node.id)} />
                 ))}
               </div>
             </div>
