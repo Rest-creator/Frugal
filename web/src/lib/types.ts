@@ -199,6 +199,7 @@ export interface ToolEvent {
   parent_item_id?: string;
   tool_id?: string;
   fact_type?: "finding" | "friction" | "surface";
+  raw_ref?: string | null;
   summary?: string;
   target?: string;
   step?: string;

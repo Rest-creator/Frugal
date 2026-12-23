@@ -83,7 +83,15 @@ export function EvidenceView({
                 </span>
                 <StatusPill tone="signal">{FACT_LABEL[f.fact_type as string] ?? f.fact_type}</StatusPill>
                 <span className="text-ink-dim shrink-0">{f.tool_id}</span>
-                <span className="text-ink truncate">{f.summary}</span>
+                <span className="text-ink truncate flex-1">{f.summary}</span>
+                {f.raw_ref ? (
+                  <span
+                    className="text-ink-faint shrink-0"
+                    title={`Traced to raw tool output: ${f.raw_ref}`}
+                  >
+                    @line {f.raw_ref.split("line=")[1]}
+                  </span>
+                ) : null}
               </li>
             ))}
           </ul>

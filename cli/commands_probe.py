@@ -114,6 +114,7 @@ def cmd_probe_once(args: argparse.Namespace) -> int:
         on_event=on_event,
         on_telemetry=on_telemetry,
         on_line=on_line,
+        run_id=run_id,
     )
     outcome["tool_events_run_id"] = run_id
     if args.json:

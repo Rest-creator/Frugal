@@ -144,7 +144,7 @@ def _run_subprocess_streaming(
 
 def _parse_alert_lines(stdout: str, tool_id: str, target: str, angle: dict) -> list[dict]:
     findings: list[dict] = []
-    for line in stdout.splitlines():
+    for idx, line in enumerate(stdout.splitlines()):
         if "ALERT:" not in line:
             continue
         cleaned = line.split("ALERT:", 1)[1].strip()
@@ -159,6 +159,11 @@ def _parse_alert_lines(stdout: str, tool_id: str, target: str, angle: dict) -> l
             "angle": angle,
             "evidence": {"snippet": cleaned[:500], "artifact": None},
             "remediation": "",
+            # 1-based position of this finding's own line within the tool's raw
+            # stdout for this invocation — the same order `on_line` streamed it
+            # in, so it lines up with the tool's recorded `tool_stdout` events
+            # (see `raw_ref` on the fact_discovered telemetry in `_run_single`).
+            "raw_line_no": idx + 1,
         })
     return findings
 
@@ -324,6 +329,7 @@ def execute_arsenal_item(
     on_step: Callable[[str, str], None] | None = None,
     on_telemetry: Callable[[dict], None] | None = None,
     on_line: Callable[[str, str], None] | None = None,
+    run_id: str | None = None,
     reconcile: bool = True,
     report_dir: Path | None = None,
     report_auto_write: bool | None = None,
@@ -385,6 +391,8 @@ def execute_arsenal_item(
                     summary = str(ev.get("url") or "surface")
                 else:
                     continue
+                raw_tool_id = str(ev.get("tool_id") or sub_item["id"])
+                raw_line_no = ev.get("raw_line_no")
                 on_telemetry({
                     "kind": "fact_discovered",
                     "fact_type": et,
@@ -392,6 +400,11 @@ def execute_arsenal_item(
                     "parent_item_id": item["id"],
                     "target": sub_target,
                     "summary": summary[:200],
+                    "raw_ref": (
+                        f"tool_events.jsonl#run={run_id}&tool={raw_tool_id}&line={raw_line_no}"
+                        if run_id and raw_line_no
+                        else None
+                    ),
                 })
         is_timeout = bool(res.get("timed_out")) or any(e.get("type") == "timeout" for e in evs)
         is_missing_img = bool(res.get("missing_image")) or any(e.get("type") == "missing_image" for e in evs)
