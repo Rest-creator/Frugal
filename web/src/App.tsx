@@ -3,7 +3,7 @@ import { StatusPill } from "./components/ui";
 import { RunBar } from "./components/RunBar";
 import { getApiKey, setApiKey } from "./lib/api";
 import { useEvents } from "./lib/useEvents";
-import type { WsEvent } from "./lib/types";
+import type { ToolEvent, WsEvent } from "./lib/types";
 import { ScopeView } from "./views/ScopeView";
 import { CockpitView } from "./views/CockpitView";
 import { EvidenceView } from "./views/EvidenceView";
@@ -72,10 +72,12 @@ export default function App() {
   const [lastIncident, setLastIncident] = useState<WsEvent | null>(null);
   const [passActive, setPassActive] = useState(false);
   const [runBarRefresh, setRunBarRefresh] = useState(0);
+  const [toolEvents, setToolEvents] = useState<ToolEvent[]>([]);
 
   const handleEvent = useCallback((ev: WsEvent) => {
     setLastIncident(ev);
     if (ev.type === "probe_run") setRunBarRefresh((n) => n + 1);
+    if (ev.type === "tool_event") setToolEvents((list) => [...list.slice(-299), ev.data]);
   }, []);
   const { status } = useEvents(handleEvent, hasKey);
 
@@ -150,6 +152,8 @@ export default function App() {
                   if (!active) setRunBarRefresh((n) => n + 1);
                 }}
                 lastEvent={lastIncident}
+                liveToolEvents={toolEvents}
+                onClearToolEvents={() => setToolEvents([])}
               />
             ) : null}
             {tab === "evidence" ? <EvidenceView lastEvent={lastIncident} /> : null}

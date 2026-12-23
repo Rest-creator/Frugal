@@ -96,6 +96,11 @@ else:
 INCIDENTS_LEDGER_FILE = REPORTS_DIR / "incidents.jsonl"
 INCIDENTS_MD_FILE = REPORTS_DIR / "incidents.md"
 
+# Per-tool live telemetry for a single `probe once` pass (tool_start/tool_done/
+# log lines), appended in real time so a web UI can tail it while the pass is
+# still running rather than waiting for the pass to finish.
+TOOL_EVENTS_FILE = REPORTS_DIR / "tool_events.jsonl"
+
 # Continuous domain-scoped agent-ready Markdown reports
 REPORT_DIR = Path(os.environ.get("FRUGAL_REPORT_DIR", str(REPORTS_DIR)))
 REPORT_AUTO_WRITE = os.environ.get("FRUGAL_REPORT_AUTO_WRITE", "1").strip().lower() not in (

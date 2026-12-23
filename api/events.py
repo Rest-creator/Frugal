@@ -1,6 +1,7 @@
-"""WebSocket event stream: tails `incidents.jsonl` and `probe_runs.jsonl` so
-the web UI gets live findings and probe-run history without polling.
-Read-only — this module never writes either file."""
+"""WebSocket event stream: tails `incidents.jsonl`, `probe_runs.jsonl`, and
+`tool_events.jsonl` so the web UI gets live findings, probe-run history, and
+per-tool progress during a running pass without polling the REST API.
+Read-only — this module never writes any of these files."""
 from __future__ import annotations
 
 import asyncio
@@ -49,6 +50,7 @@ async def stream_events(ws: WebSocket):
     await ws.accept()
     incidents = _TailState(config.INCIDENTS_LEDGER_FILE)
     probe_runs = _TailState(PROBE_RUNS_FILE)
+    tool_events = _TailState(config.TOOL_EVENTS_FILE)
     try:
         while True:
             await asyncio.sleep(POLL_SECONDS)
@@ -60,6 +62,11 @@ async def stream_events(ws: WebSocket):
             for line in probe_runs.read_new_lines():
                 try:
                     await ws.send_json({"type": "probe_run", "data": json.loads(line)})
+                except json.JSONDecodeError:
+                    continue
+            for line in tool_events.read_new_lines():
+                try:
+                    await ws.send_json({"type": "tool_event", "data": json.loads(line)})
                 except json.JSONDecodeError:
                     continue
     except WebSocketDisconnect:

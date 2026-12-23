@@ -189,6 +189,26 @@ export interface ProbeRunRecord {
   };
 }
 
+export interface ToolEvent {
+  run_id: string;
+  ts: number;
+  kind: "log" | "tool_start" | "tool_done" | "health";
+  text?: string;
+  item_id?: string;
+  sub_item_id?: string;
+  target?: string;
+  step?: string;
+  angle?: string;
+  ok?: boolean;
+  timed_out?: boolean;
+  missing_image?: boolean;
+  elapsed_ms?: number;
+  findings?: number;
+  error?: string | null;
+  [key: string]: unknown;
+}
+
 export type WsEvent =
   | { type: "incident"; data: Incident }
-  | { type: "probe_run"; data: ProbeRunRecord };
+  | { type: "probe_run"; data: ProbeRunRecord }
+  | { type: "tool_event"; data: ToolEvent };

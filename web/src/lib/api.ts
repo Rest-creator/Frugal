@@ -58,6 +58,11 @@ export const api = {
   },
   probeStatus: () => request("/scout/probe/status"),
   probeRuns: (limit = 50) => request(`/scout/probe/runs?limit=${limit}`),
+  probeToolEvents: (runId?: string, limit = 500) => {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    if (runId) qs.set("run_id", runId);
+    return request(`/scout/probe/tool-events?${qs.toString()}`);
+  },
 
   evidenceGraph: (target?: string) =>
     request(`/scout/evidence/graph${target ? `?target=${encodeURIComponent(target)}` : ""}`),

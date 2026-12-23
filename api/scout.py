@@ -226,6 +226,30 @@ def probe_runs(limit: int = 50):
     return records
 
 
+@router.get("/probe/tool-events")
+def probe_tool_events(run_id: str | None = None, limit: int = 500):
+    """Per-tool telemetry/log lines for `probe once` passes — same file the
+    WebSocket tails live, exposed here so a client that opens the
+    Coordinator mid-pass (or after one finished) can fetch scrollback
+    instead of only seeing events emitted after it connects."""
+    if not config.TOOL_EVENTS_FILE.exists():
+        return []
+    lines = config.TOOL_EVENTS_FILE.read_text(encoding="utf-8").splitlines()
+    records = []
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if run_id and rec.get("run_id") != run_id:
+            continue
+        records.append(rec)
+    return records[-max(limit, 0):]
+
+
 @router.get("/probe/status")
 def probe_status():
     """`frugal probe status --json` nests the real fields under `state`

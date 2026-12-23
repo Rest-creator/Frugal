@@ -4,12 +4,38 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
+import uuid
 from pathlib import Path
 
 import config
 import frugal_tui as tui
 
 from .common import ROOT, section_header
+
+
+def _make_tool_event_emitters(run_id: str, events_path: Path = config.TOOL_EVENTS_FILE):
+    """Build `on_event`/`on_telemetry` callbacks that append each line to
+    `events_path` as it happens, so a web UI tailing the file sees per-tool
+    progress live, during the pass, rather than only the final aggregate
+    outcome once the whole pass has finished."""
+    events_path.parent.mkdir(parents=True, exist_ok=True)
+
+    def _append(record: dict) -> None:
+        record = {"run_id": run_id, "ts": time.time(), **record}
+        try:
+            with events_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(record) + "\n")
+        except OSError:
+            pass
+
+    def on_event(text: str) -> None:
+        _append({"kind": "log", "text": text})
+
+    def on_telemetry(payload: dict) -> None:
+        _append(dict(payload))
+
+    return on_event, on_telemetry
 
 
 def _load_open_upgrade_requests(candidates_dir: Path = config.CANDIDATES_DIR) -> list[dict]:
@@ -72,6 +98,9 @@ def cmd_probe_once(args: argparse.Namespace) -> int:
     scope_path = Path(args.scope_file) if args.scope_file else config.SCOPE_FILE
     ledger_path = Path(args.ledger) if args.ledger else config.INCIDENTS_LEDGER_FILE
 
+    run_id = uuid.uuid4().hex[:12]
+    on_event, on_telemetry = _make_tool_event_emitters(run_id)
+
     outcome = probe_loop.run_probe_pass(
         target=args.target,
         item_id=args.item,
@@ -79,7 +108,10 @@ def cmd_probe_once(args: argparse.Namespace) -> int:
         scope_path=scope_path,
         ledger_path=ledger_path,
         reset_breaker=bool(getattr(args, "reset_breaker", False)),
+        on_event=on_event,
+        on_telemetry=on_telemetry,
     )
+    outcome["tool_events_run_id"] = run_id
     if args.json:
         print(json.dumps(outcome, indent=2))
         return 0 if outcome.get("ok") else 1
