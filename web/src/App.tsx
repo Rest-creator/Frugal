@@ -8,15 +8,25 @@ import { ScopeView } from "./views/ScopeView";
 import { CockpitView } from "./views/CockpitView";
 import { EvidenceView } from "./views/EvidenceView";
 import { IncidentsView } from "./views/IncidentsView";
+import { UpgradesView } from "./views/forge/UpgradesView";
+import { DeploymentsView } from "./views/forge/DeploymentsView";
 
-const TABS = [
+const SCOUT_TABS = [
   { id: "scope", label: "Scope & target" },
   { id: "cockpit", label: "Live cockpit" },
   { id: "evidence", label: "Evidence" },
   { id: "incidents", label: "Incidents" },
 ] as const;
 
-type TabId = (typeof TABS)[number]["id"];
+const FORGE_TABS = [
+  { id: "upgrades", label: "Upgrade queue" },
+  { id: "deployments", label: "Deployments" },
+] as const;
+
+type Mode = "scout" | "forge";
+type ScoutTabId = (typeof SCOUT_TABS)[number]["id"];
+type ForgeTabId = (typeof FORGE_TABS)[number]["id"];
+type TabId = ScoutTabId | ForgeTabId;
 
 function KeyGate({ onReady }: { onReady: () => void }) {
   const [value, setValue] = useState("");
@@ -55,6 +65,7 @@ function KeyGate({ onReady }: { onReady: () => void }) {
 
 export default function App() {
   const [hasKey, setHasKey] = useState(() => Boolean(getApiKey()));
+  const [mode, setMode] = useState<Mode>("scout");
   const [tab, setTab] = useState<TabId>("cockpit");
   const [lastIncident, setLastIncident] = useState<WsEvent | null>(null);
   const [passActive, setPassActive] = useState(false);
@@ -68,11 +79,36 @@ export default function App() {
     return <KeyGate onReady={() => setHasKey(true)} />;
   }
 
+  function switchMode(next: Mode) {
+    setMode(next);
+    setTab(next === "scout" ? "cockpit" : "upgrades");
+  }
+
+  const tabs = mode === "scout" ? SCOUT_TABS : FORGE_TABS;
+
   return (
     <div className="min-h-full flex flex-col">
       <header className="border-b border-line px-5 py-3 flex items-center gap-4">
-        <h1 className="font-display text-[15px] font-medium text-ink">Frugal Scout</h1>
-        <div className="flex items-center gap-2 ml-2">
+        <h1 className="font-display text-[15px] font-medium text-ink">Frugal</h1>
+        <div className="flex border border-line-strong rounded-sm overflow-hidden">
+          <button
+            onClick={() => switchMode("scout")}
+            className={`px-2.5 py-1 text-[11.5px] font-mono ${
+              mode === "scout" ? "bg-signal/10 text-signal" : "text-ink-dim hover:text-ink"
+            }`}
+          >
+            Scout
+          </button>
+          <button
+            onClick={() => switchMode("forge")}
+            className={`px-2.5 py-1 text-[11.5px] font-mono border-l border-line-strong ${
+              mode === "forge" ? "bg-critical/10 text-critical" : "text-ink-dim hover:text-ink"
+            }`}
+          >
+            Forge
+          </button>
+        </div>
+        <div className="flex items-center gap-2">
           <StatusPill tone={status === "live" ? "verify" : status === "down" ? "critical" : "muted"}>
             {status === "live" ? "live" : status === "down" ? "reconnecting" : "connecting"}
           </StatusPill>
@@ -83,13 +119,15 @@ export default function App() {
       </header>
 
       <nav className="border-b border-line px-5 flex gap-5">
-        {TABS.map((t) => (
+        {tabs.map((t) => (
           <button
             key={t.id}
             onClick={() => setTab(t.id)}
             className={`py-2.5 text-[12.5px] border-b-2 -mb-px transition-colors ${
               tab === t.id
-                ? "border-signal text-ink"
+                ? mode === "scout"
+                  ? "border-signal text-ink"
+                  : "border-critical text-ink"
                 : "border-transparent text-ink-dim hover:text-ink"
             }`}
           >
@@ -99,12 +137,21 @@ export default function App() {
       </nav>
 
       <main className="flex-1 px-5 py-5 max-w-[1100px] w-full mx-auto">
-        {tab === "scope" ? <ScopeView /> : null}
-        {tab === "cockpit" ? (
-          <CockpitView onPassActiveChange={setPassActive} lastEvent={lastIncident} />
-        ) : null}
-        {tab === "evidence" ? <EvidenceView lastEvent={lastIncident} /> : null}
-        {tab === "incidents" ? <IncidentsView lastEvent={lastIncident} /> : null}
+        {mode === "scout" ? (
+          <>
+            {tab === "scope" ? <ScopeView /> : null}
+            {tab === "cockpit" ? (
+              <CockpitView onPassActiveChange={setPassActive} lastEvent={lastIncident} />
+            ) : null}
+            {tab === "evidence" ? <EvidenceView lastEvent={lastIncident} /> : null}
+            {tab === "incidents" ? <IncidentsView lastEvent={lastIncident} /> : null}
+          </>
+        ) : (
+          <>
+            {tab === "upgrades" ? <UpgradesView /> : null}
+            {tab === "deployments" ? <DeploymentsView /> : null}
+          </>
+        )}
       </main>
     </div>
   );

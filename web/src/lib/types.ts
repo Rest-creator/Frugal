@@ -61,6 +61,89 @@ export interface VerifyAllResult {
   results: VerifyResult[];
 }
 
+export interface UpgradeRequest {
+  request_id: string;
+  target: string;
+  arsenal_item_id: string;
+  friction_type: string;
+  suggested_upgrade_kind: string;
+  evidence_summary: string;
+  observed_at: string;
+  status: string;
+}
+
+export interface Candidate {
+  id: string;
+  finding_id: string;
+  target_tool: string;
+  base_source_read?: string;
+  diff_or_new_artifact: string;
+  rationale: string;
+  created_at: string;
+  generated_by: string;
+  latest_verdict: { verdict_id: string; verdict: string } | null;
+}
+
+export interface CandidateDiff {
+  candidate: Candidate;
+  diff: string;
+}
+
+export interface BenchmarkResult {
+  test_id: string;
+  suite: string;
+  pass: boolean;
+  metrics: Record<string, unknown>;
+  evidence_ref: string;
+  stderr: string | null;
+}
+
+export interface RegressionResult {
+  test_id: string;
+  suite: string;
+  baseline_pass: boolean;
+  candidate_pass: boolean;
+  regressed: boolean;
+  pass: boolean;
+}
+
+export interface Verdict {
+  verdict_id: string;
+  candidate_id: string;
+  candidate_artifact: string;
+  baseline_compared: string;
+  benchmark_results: BenchmarkResult[];
+  adaptive_results: BenchmarkResult[];
+  regression_results: RegressionResult[];
+  resource_metrics: Record<string, unknown>;
+  verdict: "approved_for_human_review" | "rejected";
+  rejection_reason: string | null;
+  approved: boolean;
+}
+
+export interface VerdictSummary {
+  verdict_id: string;
+  candidate_id: string;
+  verdict: string;
+  rejection_reason: string | null;
+  gates_passed: number;
+  gates_total: number;
+  approved: boolean;
+}
+
+export interface Deployment {
+  deploy_id: string;
+  verdict_id: string;
+  candidate_id: string;
+  approved_by: string;
+  approval_notes: string;
+  live_target: string;
+  old_artifact_backup: string;
+  new_artifact_source: string;
+  deployed_at: string;
+  rollback_command: string;
+}
+
 export interface ScopePolicy {
   allowlisted_hosts: string[];
   allowlisted_cidrs: string[];
@@ -104,15 +187,6 @@ export interface ProbeRunRecord {
     error?: string | null;
     [key: string]: unknown;
   };
-}
-
-export interface UpgradeRequest {
-  request_id: string;
-  target: string;
-  arsenal_item_id: string;
-  friction_type: string;
-  suggested_upgrade_kind: string;
-  evidence_summary: string;
 }
 
 export type WsEvent =

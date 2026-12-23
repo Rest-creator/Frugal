@@ -76,6 +76,26 @@ export const api = {
     if (requestId) qs.set("request_id", requestId);
     return request(`/forge/upgrades/eval?${qs.toString()}`, { method: "POST" });
   },
+
+  listCandidates: () => request("/forge/candidates"),
+  getCandidateDiff: (candidateId: string) =>
+    request(`/forge/candidates/${encodeURIComponent(candidateId)}`),
+
+  listVerdicts: () => request("/forge/verdicts"),
+  getVerdict: (verdictId: string) => request(`/forge/verdicts/${encodeURIComponent(verdictId)}`),
+
+  approveVerdict: (verdictId: string, by: string, notes: string) => {
+    const qs = new URLSearchParams({ by, notes });
+    return request(`/forge/approve/${encodeURIComponent(verdictId)}?${qs.toString()}`, {
+      method: "POST",
+    });
+  },
+  deployVerdict: (verdictId: string) =>
+    request(`/forge/deploy/${encodeURIComponent(verdictId)}`, { method: "POST" }),
+
+  listDeployments: () => request("/forge/deployments"),
+  rollbackDeploy: (deployId: string) =>
+    request(`/forge/rollback/${encodeURIComponent(deployId)}`, { method: "POST" }),
 };
 
 export function openEventSocket(onEvent: (ev: MessageEvent) => void): WebSocket {
