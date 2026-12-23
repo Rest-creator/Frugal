@@ -228,4 +228,11 @@ def probe_runs(limit: int = 50):
 
 @router.get("/probe/status")
 def probe_status():
-    return _call(["probe", "status"])
+    """`frugal probe status --json` nests the real fields under `state`
+    (plus a sibling `open_upgrade_requests`) — flatten `state` to the top
+    level here so every consumer (ProbeStatus type, CockpitView, RunBar)
+    can read `pass_count`/`circuit_open`/`last_target` directly instead of
+    each needing to know about the CLI's own wrapping shape."""
+    raw = _call(["probe", "status"])
+    state = raw.get("state", {}) if isinstance(raw, dict) else {}
+    return {**state, "open_upgrade_requests": raw.get("open_upgrade_requests", [])}

@@ -50,6 +50,15 @@ export function CockpitView({
 
   return (
     <div className="flex flex-col gap-4">
+      <Panel>
+        <p className="text-ink-faint text-[11.5px] leading-relaxed">
+          Per-tool live lanes and a streamed terminal are planned here but
+          not wired yet — the runner only persists each pass's aggregate
+          outcome today, not per-tool stdout as it happens. This view shows
+          exactly what's real: circuit state, pass history, and each pass's
+          final result.
+        </p>
+      </Panel>
       <div className="grid grid-cols-4 gap-4">
         <Panel>
           <div className="text-ink-dim text-[11.5px] mb-1">Circuit breaker</div>

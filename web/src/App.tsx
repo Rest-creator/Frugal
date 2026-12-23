@@ -1,21 +1,23 @@
 import { useCallback, useState } from "react";
-import { SweepIndicator } from "./components/SweepIndicator";
 import { StatusPill } from "./components/ui";
+import { RunBar } from "./components/RunBar";
 import { getApiKey, setApiKey } from "./lib/api";
 import { useEvents } from "./lib/useEvents";
 import type { WsEvent } from "./lib/types";
 import { ScopeView } from "./views/ScopeView";
 import { CockpitView } from "./views/CockpitView";
 import { EvidenceView } from "./views/EvidenceView";
+import { HypothesesView } from "./views/HypothesesView";
 import { IncidentsView } from "./views/IncidentsView";
 import { UpgradesView } from "./views/forge/UpgradesView";
 import { DeploymentsView } from "./views/forge/DeploymentsView";
 
 const SCOUT_TABS = [
   { id: "scope", label: "Scope & target" },
-  { id: "cockpit", label: "Live cockpit" },
-  { id: "evidence", label: "Evidence" },
-  { id: "incidents", label: "Incidents" },
+  { id: "cockpit", label: "1. Coordinator" },
+  { id: "evidence", label: "2. Evidence graph" },
+  { id: "hypotheses", label: "3. Hypotheses" },
+  { id: "incidents", label: "4. Report" },
 ] as const;
 
 const FORGE_TABS = [
@@ -69,9 +71,11 @@ export default function App() {
   const [tab, setTab] = useState<TabId>("cockpit");
   const [lastIncident, setLastIncident] = useState<WsEvent | null>(null);
   const [passActive, setPassActive] = useState(false);
+  const [runBarRefresh, setRunBarRefresh] = useState(0);
 
   const handleEvent = useCallback((ev: WsEvent) => {
     setLastIncident(ev);
+    if (ev.type === "probe_run") setRunBarRefresh((n) => n + 1);
   }, []);
   const { status } = useEvents(handleEvent, hasKey);
 
@@ -108,13 +112,10 @@ export default function App() {
             Forge
           </button>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="ml-auto flex items-center gap-2">
           <StatusPill tone={status === "live" ? "verify" : status === "down" ? "critical" : "muted"}>
             {status === "live" ? "live" : status === "down" ? "reconnecting" : "connecting"}
           </StatusPill>
-        </div>
-        <div className="ml-auto flex items-center gap-3">
-          <SweepIndicator active={passActive} size={28} />
         </div>
       </header>
 
@@ -136,14 +137,23 @@ export default function App() {
         ))}
       </nav>
 
+      {mode === "scout" ? <RunBar passActive={passActive} refreshKey={runBarRefresh} /> : null}
+
       <main className="flex-1 px-5 py-5 max-w-[1100px] w-full mx-auto">
         {mode === "scout" ? (
           <>
             {tab === "scope" ? <ScopeView /> : null}
             {tab === "cockpit" ? (
-              <CockpitView onPassActiveChange={setPassActive} lastEvent={lastIncident} />
+              <CockpitView
+                onPassActiveChange={(active) => {
+                  setPassActive(active);
+                  if (!active) setRunBarRefresh((n) => n + 1);
+                }}
+                lastEvent={lastIncident}
+              />
             ) : null}
             {tab === "evidence" ? <EvidenceView lastEvent={lastIncident} /> : null}
+            {tab === "hypotheses" ? <HypothesesView /> : null}
             {tab === "incidents" ? <IncidentsView lastEvent={lastIncident} /> : null}
           </>
         ) : (
