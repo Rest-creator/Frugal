@@ -1,9 +1,9 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { StatusPill } from "./components/ui";
 import { RunBar } from "./components/RunBar";
-import { getApiKey, setApiKey } from "./lib/api";
+import { api, getApiKey, setApiKey } from "./lib/api";
 import { useEvents } from "./lib/useEvents";
-import type { ToolEvent, WsEvent } from "./lib/types";
+import type { Incident, ToolEvent, UpgradeRequest, WsEvent } from "./lib/types";
 import { ScopeView } from "./views/ScopeView";
 import { CockpitView } from "./views/CockpitView";
 import { EvidenceView } from "./views/EvidenceView";
@@ -19,6 +19,12 @@ const SCOUT_TABS = [
   { id: "hypotheses", label: "3. Hypotheses" },
   { id: "incidents", label: "4. Report" },
 ] as const;
+
+interface BadgeCounts {
+  evidence: number;
+  hypotheses: number;
+  report: number;
+}
 
 const FORGE_TABS = [
   { id: "upgrades", label: "Upgrade queue" },
@@ -73,6 +79,7 @@ export default function App() {
   const [passActive, setPassActive] = useState(false);
   const [runBarRefresh, setRunBarRefresh] = useState(0);
   const [toolEvents, setToolEvents] = useState<ToolEvent[]>([]);
+  const [badgeCounts, setBadgeCounts] = useState<BadgeCounts>({ evidence: 0, hypotheses: 0, report: 0 });
 
   const handleEvent = useCallback((ev: WsEvent) => {
     setLastIncident(ev);
@@ -80,6 +87,21 @@ export default function App() {
     if (ev.type === "tool_event") setToolEvents((list) => [...list.slice(-299), ev.data]);
   }, []);
   const { status } = useEvents(handleEvent, hasKey);
+
+  useEffect(() => {
+    if (!hasKey) return;
+    Promise.all([
+      api.getIncidents({ status: "open" }).catch(() => [] as Incident[]),
+      api.listUpgrades().catch(() => [] as UpgradeRequest[]),
+    ]).then(([open, upgrades]) => {
+      const openIncidents = open as Incident[];
+      setBadgeCounts({
+        evidence: openIncidents.length,
+        hypotheses: (upgrades as UpgradeRequest[]).length,
+        report: openIncidents.filter((i) => i.last_verified_at).length,
+      });
+    });
+  }, [hasKey, runBarRefresh, lastIncident]);
 
   if (!hasKey) {
     return <KeyGate onReady={() => setHasKey(true)} />;
@@ -122,21 +144,36 @@ export default function App() {
       </header>
 
       <nav className="border-b border-line px-5 flex gap-5">
-        {tabs.map((t) => (
-          <button
-            key={t.id}
-            onClick={() => setTab(t.id)}
-            className={`py-2.5 text-[12.5px] border-b-2 -mb-px transition-colors ${
-              tab === t.id
-                ? mode === "scout"
-                  ? "border-signal text-ink"
-                  : "border-critical text-ink"
-                : "border-transparent text-ink-dim hover:text-ink"
-            }`}
-          >
-            {t.label}
-          </button>
-        ))}
+        {tabs.map((t) => {
+          const count =
+            t.id === "evidence"
+              ? badgeCounts.evidence
+              : t.id === "hypotheses"
+                ? badgeCounts.hypotheses
+                : t.id === "incidents"
+                  ? badgeCounts.report
+                  : null;
+          return (
+            <button
+              key={t.id}
+              onClick={() => setTab(t.id)}
+              className={`py-2.5 text-[12.5px] border-b-2 -mb-px transition-colors flex items-center gap-1.5 ${
+                tab === t.id
+                  ? mode === "scout"
+                    ? "border-signal text-ink"
+                    : "border-critical text-ink"
+                  : "border-transparent text-ink-dim hover:text-ink"
+              }`}
+            >
+              {t.label}
+              {count !== null ? (
+                <span className="font-mono text-[10.5px] px-1.5 py-[1px] rounded-full bg-surface-raised border border-line-strong text-ink-dim">
+                  {count}
+                </span>
+              ) : null}
+            </button>
+          );
+        })}
       </nav>
 
       {mode === "scout" ? <RunBar passActive={passActive} refreshKey={runBarRefresh} /> : null}

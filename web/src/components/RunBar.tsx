@@ -1,17 +1,39 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import type { ProbeStatus, ScopePolicy } from "../lib/types";
 import { StatusPill } from "./ui";
 import { SweepIndicator } from "./SweepIndicator";
 
+function formatElapsed(ms: number) {
+  const s = Math.floor(ms / 1000);
+  const mm = String(Math.floor(s / 60)).padStart(2, "0");
+  const ss = String(s % 60).padStart(2, "0");
+  return `${mm}:${ss}`;
+}
+
 export function RunBar({ passActive, refreshKey }: { passActive: boolean; refreshKey: number }) {
   const [scope, setScope] = useState<ScopePolicy | null>(null);
   const [status, setStatus] = useState<ProbeStatus | null>(null);
+  const [elapsedMs, setElapsedMs] = useState(0);
+  const startRef = useRef<number | null>(null);
 
   useEffect(() => {
     api.getTarget().then((s) => setScope(s as ScopePolicy)).catch(() => {});
     api.probeStatus().then((s) => setStatus(s as ProbeStatus)).catch(() => {});
   }, [refreshKey]);
+
+  useEffect(() => {
+    if (!passActive) {
+      startRef.current = null;
+      return;
+    }
+    startRef.current = Date.now();
+    setElapsedMs(0);
+    const id = setInterval(() => {
+      if (startRef.current) setElapsedMs(Date.now() - startRef.current);
+    }, 1000);
+    return () => clearInterval(id);
+  }, [passActive]);
 
   const scopeConfigured = Boolean(
     scope && (scope.allowlisted_hosts.length || scope.allowlisted_cidrs.length || scope.allowlisted_urls.length),
@@ -32,7 +54,10 @@ export function RunBar({ passActive, refreshKey }: { passActive: boolean; refres
       <span className="text-ink-faint text-[11.5px] font-mono">
         {status?.pass_count ?? 0} passes run
       </span>
-      <div className="ml-auto flex items-center gap-2">
+      <div className="ml-auto flex items-center gap-3">
+        {passActive ? (
+          <span className="font-mono text-[11.5px] text-signal">elapsed {formatElapsed(elapsedMs)}</span>
+        ) : null}
         <span className="text-[11.5px] font-mono text-ink-dim">
           {passActive ? "pass in flight" : "idle"}
         </span>
