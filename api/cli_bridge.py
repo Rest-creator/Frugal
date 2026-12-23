@@ -31,12 +31,24 @@ class CliError(RuntimeError):
         self.stderr = stderr
 
 
-def run_cli(args: list[str], *, json_output: bool = True, timeout: float = 120.0) -> Any:
+def run_cli(
+    args: list[str],
+    *,
+    json_output: bool = True,
+    timeout: float = 120.0,
+    tolerate_nonzero: bool = False,
+) -> Any:
     """Run `python -m cli.main <args>` and return parsed stdout.
 
     Appends `--json` when `json_output` is True and the caller didn't
     already include a `--json`/`--curses`/etc flag, since nearly every
     read-oriented subcommand supports it.
+
+    `tolerate_nonzero`: a handful of subcommands (`verify`, `igm eval`,
+    `upgrades --eval`) use the exit code to encode a legitimate outcome —
+    "still open", "rejected" — not a execution failure, so a 422 there
+    would be wrong. Pass True for those and let the caller read `ok`/
+    `verdict`/`passed` out of the JSON body instead.
     """
     full_args = list(args)
     if json_output and "--json" not in full_args:
@@ -49,7 +61,7 @@ def run_cli(args: list[str], *, json_output: bool = True, timeout: float = 120.0
         text=True,
         timeout=timeout,
     )
-    if proc.returncode != 0:
+    if proc.returncode != 0 and not (tolerate_nonzero and proc.stdout.strip()):
         raise CliError(proc.returncode, proc.stdout, proc.stderr)
 
     if not json_output:

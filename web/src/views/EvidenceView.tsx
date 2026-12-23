@@ -1,15 +1,18 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../lib/api";
-import type { ArsenalItem, Incident, WsEvent } from "../lib/types";
+import type { ArsenalItem, EvidenceGraph, Incident, WsEvent } from "../lib/types";
 import { EmptyState, Panel, SeverityBar, StatusPill } from "../components/ui";
+import { EvidenceGraphPanel } from "../components/EvidenceGraph";
 
 export function EvidenceView({ lastEvent }: { lastEvent: WsEvent | null }) {
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [arsenal, setArsenal] = useState<ArsenalItem[]>([]);
+  const [graph, setGraph] = useState<EvidenceGraph | null>(null);
 
   const load = () => {
     api.getIncidents({ status: "open" }).then((d) => setIncidents(d as Incident[])).catch(() => {});
     api.listArsenal().then((d) => setArsenal(d as ArsenalItem[])).catch(() => {});
+    api.evidenceGraph().then((d) => setGraph(d as EvidenceGraph)).catch(() => {});
   };
   useEffect(load, []);
   useEffect(() => {
@@ -27,7 +30,9 @@ export function EvidenceView({ lastEvent }: { lastEvent: WsEvent | null }) {
   }, [incidents]);
 
   return (
-    <div className="grid grid-cols-[1fr_280px] gap-4 items-start">
+    <div className="flex flex-col gap-4">
+      <EvidenceGraphPanel graph={graph} />
+      <div className="grid grid-cols-[1fr_280px] gap-4 items-start">
       <Panel title={`Open evidence · ${incidents.length}`}>
         {incidents.length === 0 ? (
           <EmptyState>No open findings. Run a probe pass to generate evidence.</EmptyState>
@@ -82,6 +87,7 @@ export function EvidenceView({ lastEvent }: { lastEvent: WsEvent | null }) {
           </ul>
         )}
       </Panel>
+      </div>
     </div>
   );
 }

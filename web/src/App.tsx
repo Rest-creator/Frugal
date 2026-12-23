@@ -62,7 +62,7 @@ export default function App() {
   const handleEvent = useCallback((ev: WsEvent) => {
     setLastIncident(ev);
   }, []);
-  const { status } = useEvents(handleEvent);
+  const { status } = useEvents(handleEvent, hasKey);
 
   if (!hasKey) {
     return <KeyGate onReady={() => setHasKey(true)} />;

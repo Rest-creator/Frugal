@@ -14,9 +14,9 @@ from .cli_bridge import CliError, run_cli
 router = APIRouter(prefix="/api/forge", tags=["forge"])
 
 
-def _call(args: list[str]):
+def _call(args: list[str], *, tolerate_nonzero: bool = False):
     try:
-        return run_cli(args)
+        return run_cli(args, tolerate_nonzero=tolerate_nonzero)
     except CliError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -37,7 +37,9 @@ def eval_upgrade(request_id: str | None = None, deterministic: bool = False, pro
     if deterministic:
         args.append("--deterministic")
     args += ["--provider", provider]
-    return _call(args)
+    # Exit code reflects the verdict (approved/rejected), not call success —
+    # a rejected candidate is still a valid, informative result.
+    return _call(args, tolerate_nonzero=True)
 
 
 @router.post("/approve/{verdict_id}")

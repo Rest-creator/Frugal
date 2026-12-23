@@ -20,6 +20,45 @@ export interface Incident {
   mitigated_at: string | null;
   affected_paths?: string[];
   verdict?: string;
+  last_verified_at?: string | null;
+}
+
+export interface EvidenceNode {
+  id: string;
+  incident_count: number;
+  open_count: number;
+  max_severity: Severity | null;
+}
+
+export interface EvidenceChain {
+  chain_id: string;
+  description: string;
+  nodes: EvidenceNode[];
+  edges: { from: string; to: string; input_source: string }[];
+}
+
+export interface EvidenceGraph {
+  chains: EvidenceChain[];
+  unchained: EvidenceNode[];
+}
+
+export interface VerifyResult {
+  incident_id: string;
+  vuln_class: string;
+  severity: Severity;
+  target: string;
+  transition: "FIXED" | "STILL OPEN" | "REGRESSED" | "STILL MITIGATED" | "ERROR";
+  passed?: boolean;
+  checked_paths?: string[];
+  failing_paths?: string[];
+  error?: string;
+}
+
+export interface VerifyAllResult {
+  ok: boolean;
+  checked: number;
+  counts: Record<string, number>;
+  results: VerifyResult[];
 }
 
 export interface ScopePolicy {

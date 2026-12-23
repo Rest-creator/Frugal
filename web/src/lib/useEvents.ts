@@ -4,7 +4,7 @@ import type { WsEvent } from "./types";
 
 export type EventStreamStatus = "connecting" | "live" | "down";
 
-export function useEvents(onEvent: (ev: WsEvent) => void) {
+export function useEvents(onEvent: (ev: WsEvent) => void, enabled: boolean) {
   const [status, setStatus] = useState<EventStreamStatus>("connecting");
   const [lastEventAt, setLastEventAt] = useState<number | null>(null);
   const handlerRef = useRef(onEvent);
@@ -12,6 +12,9 @@ export function useEvents(onEvent: (ev: WsEvent) => void) {
   const everConnected = useRef(false);
 
   useEffect(() => {
+    // Don't open the socket (and don't log a 403) before an API key has
+    // actually been entered — the key gate in App.tsx controls `enabled`.
+    if (!enabled) return;
     let cancelled = false;
     let ws: WebSocket | null = null;
     let retryTimer: ReturnType<typeof setTimeout>;
@@ -45,7 +48,7 @@ export function useEvents(onEvent: (ev: WsEvent) => void) {
       clearTimeout(retryTimer);
       ws?.close();
     };
-  }, []);
+  }, [enabled]);
 
   return { status, lastEventAt };
 }

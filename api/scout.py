@@ -31,9 +31,9 @@ def _append_probe_run(target: str | None, item: str | None, outcome) -> None:
         fh.write(json.dumps(record) + "\n")
 
 
-def _call(args: list[str]):
+def _call(args: list[str], *, tolerate_nonzero: bool = False):
     try:
-        return run_cli(args)
+        return run_cli(args, tolerate_nonzero=tolerate_nonzero)
     except CliError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -92,6 +92,67 @@ def show_arsenal(item_id: str):
     return _call(["arsenal", "show", item_id])
 
 
+@router.get("/evidence/graph")
+def evidence_graph(target: str | None = None):
+    """A structured evidence graph built from real data, not a mock:
+    nodes are arsenal tools, edges are the chain steps already defined in
+    arsenal/*/chains/*.json (e.g. http_endpoint_enum's discovered surfaces
+    feeding web-baseline-headers), and each node is annotated with the
+    incidents that tool_id actually produced (from the incident ledger) —
+    so the graph shows what a chain *can* do and what it *has* found.
+    """
+    chains = _call(["arsenal", "list", "--kind", "chain"])
+    incidents = _call(["incidents"] + (["--target", target] if target else []))
+
+    by_tool: dict[str, list[dict]] = {}
+    for inc in incidents:
+        by_tool.setdefault(inc.get("tool_id", "unknown"), []).append(inc)
+
+    def _node(tool_id: str) -> dict:
+        found = by_tool.get(tool_id, [])
+        return {
+            "id": tool_id,
+            "incident_count": len(found),
+            "open_count": sum(1 for i in found if i.get("status") == "open"),
+            "max_severity": max(
+                (i.get("severity", "info") for i in found),
+                key=lambda s: ["info", "low", "medium", "high", "critical"].index(s)
+                if s in ["info", "low", "medium", "high", "critical"]
+                else 0,
+                default=None,
+            ),
+        }
+
+    graph_chains = []
+    seen_tools: set[str] = set()
+    for chain_summary in chains:
+        detail = _call(["arsenal", "show", chain_summary["id"]])
+        steps = (detail.get("data") or {}).get("steps", [])
+        nodes = [_node(s["item_id"]) for s in steps]
+        for s in steps:
+            seen_tools.add(s["item_id"])
+        edges = [
+            {
+                "from": steps[i]["item_id"],
+                "to": steps[i + 1]["item_id"],
+                "input_source": steps[i + 1].get("input_source", "target"),
+            }
+            for i in range(len(steps) - 1)
+        ]
+        graph_chains.append({
+            "chain_id": chain_summary["id"],
+            "description": chain_summary.get("description", ""),
+            "nodes": nodes,
+            "edges": edges,
+        })
+
+    # Tools that produced evidence but aren't part of any known chain yet —
+    # surfaced separately so standalone probes aren't silently dropped.
+    unchained = [_node(tid) for tid in by_tool if tid not in seen_tools]
+
+    return {"chains": graph_chains, "unchained": unchained}
+
+
 @router.post("/scan")
 def scan(target_url: str, include_suppressed: bool = False):
     args = ["scan", target_url]
@@ -102,7 +163,9 @@ def scan(target_url: str, include_suppressed: bool = False):
 
 @router.post("/verify/{incident_id}")
 def verify_incident(incident_id: str):
-    return _call(["verify", incident_id])
+    # Exit code encodes pass/fail of the re-check, not a request failure —
+    # a STILL OPEN result is a normal, successful call.
+    return _call(["verify", incident_id], tolerate_nonzero=True)
 
 
 @router.post("/verify")
@@ -112,7 +175,7 @@ def verify_all(target: str | None = None, include_mitigated: bool = False):
         args += ["--target", target]
     if include_mitigated:
         args.append("--include-mitigated")
-    return _call(args)
+    return _call(args, tolerate_nonzero=True)
 
 
 @router.get("/incidents")

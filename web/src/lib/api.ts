@@ -59,6 +59,17 @@ export const api = {
   probeStatus: () => request("/scout/probe/status"),
   probeRuns: (limit = 50) => request(`/scout/probe/runs?limit=${limit}`),
 
+  evidenceGraph: (target?: string) =>
+    request(`/scout/evidence/graph${target ? `?target=${encodeURIComponent(target)}` : ""}`),
+
+  verifyIncident: (incidentId: string) =>
+    request(`/scout/verify/${encodeURIComponent(incidentId)}`, { method: "POST" }),
+  verifyAll: (target?: string) => {
+    const qs = new URLSearchParams();
+    if (target) qs.set("target", target);
+    return request(`/scout/verify?${qs.toString()}`, { method: "POST" });
+  },
+
   listUpgrades: () => request("/forge/upgrades"),
   evalUpgrade: (requestId?: string, deterministic = true) => {
     const qs = new URLSearchParams({ deterministic: String(deterministic) });
