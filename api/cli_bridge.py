@@ -10,8 +10,11 @@ exit code, and scope/integrity checks the CLI itself runs.
 from __future__ import annotations
 
 import json
+import os
+import signal
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +25,12 @@ ROOT = Path(__file__).resolve().parent.parent
 # produces no stdout at all.
 FRUGAL_BIN = str(Path(sys.executable).with_name("frugal"))
 
+# Name prefix every sandbox container is given (see sandbox/runner.py);
+# used by `kill_active_pass` to force-remove any still-running containers
+# even though they live in a child process of the tracked CLI subprocess,
+# not in the API server's own process.
+SANDBOX_CONTAINER_PREFIX = "frugal-sbx-"
+
 
 class CliError(RuntimeError):
     def __init__(self, returncode: int, stdout: str, stderr: str):
@@ -29,6 +38,123 @@ class CliError(RuntimeError):
         self.returncode = returncode
         self.stdout = stdout
         self.stderr = stderr
+
+
+class CliKilled(RuntimeError):
+    """Raised when the tracked CLI subprocess was stopped via kill_active_pass()."""
+
+
+# Single-slot registry: Frugal is a single-operator tool whose probe passes
+# run strictly one at a time (the web UI disables "Run pass" while one is in
+# flight), so "kill the active pass" never needs to disambiguate between
+# concurrent runs — there is at most one Popen tracked at a time.
+_active_lock = threading.Lock()
+_active_proc: subprocess.Popen | None = None
+
+
+def _sweep_sandbox_containers() -> int:
+    """`docker rm -f` every live `frugal-sbx-*` container; returns how many."""
+    try:
+        listed = subprocess.run(
+            ["docker", "ps", "-q", "--filter", f"name={SANDBOX_CONTAINER_PREFIX}"],
+            capture_output=True, text=True, timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return 0
+    ids = [cid for cid in listed.stdout.split() if cid]
+    if not ids:
+        return 0
+    try:
+        subprocess.run(["docker", "rm", "-f", *ids], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return len(ids)
+
+
+def kill_active_pass() -> dict:
+    """Stop the in-flight `probe once` CLI subprocess (if any) and remove any
+    sandbox containers it spawned. Returns a small status dict; never raises."""
+    with _active_lock:
+        proc = _active_proc
+    if proc is None or proc.poll() is not None:
+        containers_removed = _sweep_sandbox_containers()
+        return {"ok": True, "was_running": False, "containers_removed": containers_removed}
+
+    try:
+        os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+    try:
+        proc.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            pass
+
+    containers_removed = _sweep_sandbox_containers()
+    return {"ok": True, "was_running": True, "containers_removed": containers_removed}
+
+
+def run_cli_killable(args: list[str], *, timeout: float = 120.0, tolerate_nonzero: bool = False) -> Any:
+    """Like `run_cli`, but tracks the subprocess so `kill_active_pass()` can
+    stop it mid-flight. Use only for long-running, genuinely cancellable
+    commands (`probe once`) — short reads have no reason to pay the extra
+    process-group bookkeeping.
+
+    Raises `CliKilled` if the process was stopped via `kill_active_pass()`
+    rather than finishing on its own, so the caller can report a clean
+    "killed" outcome instead of a confusing nonzero-exit error.
+    """
+    full_args = list(args)
+    if "--json" not in full_args:
+        full_args.append("--json")
+
+    global _active_proc
+    proc = subprocess.Popen(
+        [FRUGAL_BIN, *full_args],
+        cwd=ROOT,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,  # own process group, so a kill can take the whole tree
+    )
+    with _active_lock:
+        _active_proc = proc
+
+    killed = False
+    try:
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            stdout, stderr = proc.communicate()
+            raise CliError(124, stdout, stderr or f"timed out after {timeout}s")
+    finally:
+        with _active_lock:
+            if _active_proc is proc:
+                _active_proc = None
+
+    # A negative returncode means the process group was signaled (our kill switch).
+    if proc.returncode is not None and proc.returncode < 0:
+        killed = True
+
+    if killed:
+        raise CliKilled("Pass stopped via kill switch.")
+    if proc.returncode != 0 and not (tolerate_nonzero and stdout.strip()):
+        raise CliError(proc.returncode, stdout, stderr)
+
+    stdout = stdout.strip()
+    if not stdout:
+        return {"stdout": "", "stderr": stderr}
+    try:
+        return json.loads(stdout)
+    except json.JSONDecodeError:
+        return {"stdout": stdout, "stderr": stderr}
 
 
 def run_cli(

@@ -16,6 +16,7 @@ export function RunBar({ passActive, refreshKey }: { passActive: boolean; refres
   const [status, setStatus] = useState<ProbeStatus | null>(null);
   const [elapsedMs, setElapsedMs] = useState(0);
   const [copied, setCopied] = useState(false);
+  const [killing, setKilling] = useState(false);
   const startRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -47,6 +48,11 @@ export function RunBar({ passActive, refreshKey }: { passActive: boolean; refres
       setCopied(true);
       setTimeout(() => setCopied(false), 1200);
     });
+  }
+
+  function killPass() {
+    setKilling(true);
+    api.probeKill().finally(() => setKilling(false));
   }
 
   return (
@@ -88,11 +94,16 @@ export function RunBar({ passActive, refreshKey }: { passActive: boolean; refres
         </span>
         <SweepIndicator active={passActive} size={22} />
         <button
-          disabled
-          title="Pass cancellation isn't wired yet — probe once runs to completion."
-          className="px-2.5 py-1 rounded-sm border border-critical-dim text-critical text-[11px] font-mono opacity-50 cursor-not-allowed"
+          onClick={killPass}
+          disabled={!passActive || killing}
+          title={passActive ? "Stop the in-flight pass and remove its sandbox containers" : "No pass in flight"}
+          className={`px-2.5 py-1 rounded-sm border text-[11px] font-mono transition-colors ${
+            passActive && !killing
+              ? "border-critical-dim text-critical hover:bg-critical/10"
+              : "border-critical-dim text-critical opacity-50 cursor-not-allowed"
+          }`}
         >
-          Kill switch
+          {killing ? "Killing…" : "Kill switch"}
         </button>
       </div>
     </div>

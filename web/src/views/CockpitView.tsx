@@ -44,7 +44,8 @@ export function CockpitView({
     onPassActiveChange(true);
     setError(null);
     try {
-      await api.probeOnce(target || undefined);
+      const outcome = (await api.probeOnce(target || undefined)) as { killed?: boolean; error?: string | null };
+      if (outcome?.killed) setError("Pass stopped via kill switch.");
       refresh();
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "Probe pass failed.");

@@ -56,6 +56,7 @@ export const api = {
     if (item) qs.set("item", item);
     return request(`/scout/probe/once?${qs.toString()}`, { method: "POST" });
   },
+  probeKill: () => request("/scout/probe/kill", { method: "POST" }),
   probeStatus: () => request("/scout/probe/status"),
   probeRuns: (limit = 50) => request(`/scout/probe/runs?limit=${limit}`),
   probeToolEvents: (runId?: string, limit = 500) => {

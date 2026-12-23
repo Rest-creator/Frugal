@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 import config
-from .cli_bridge import CliError, run_cli
+from .cli_bridge import CliError, CliKilled, kill_active_pass, run_cli, run_cli_killable
 
 router = APIRouter(prefix="/api/scout", tags=["scout"])
 
@@ -207,9 +207,22 @@ def probe_once(target: str | None = None, item: str | None = None):
         args += ["--target", target]
     if item:
         args += ["--item", item]
-    outcome = _call(args, tolerate_nonzero=True)
+    try:
+        outcome = run_cli_killable(args, tolerate_nonzero=True)
+    except CliKilled:
+        outcome = {"ok": False, "killed": True, "error": "Pass stopped via kill switch."}
+    except CliError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     _append_probe_run(target, item, outcome)
     return outcome
+
+
+@router.post("/probe/kill")
+def probe_kill():
+    """Stop the in-flight `probe once` pass, if any, and remove any sandbox
+    containers it spawned. Safe to call with nothing running — just a no-op
+    container sweep in that case."""
+    return kill_active_pass()
 
 
 @router.get("/probe/runs")
