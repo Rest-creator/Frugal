@@ -143,38 +143,67 @@ export default function App() {
         </div>
       </header>
 
-      <nav className="border-b border-line px-5 flex gap-5">
-        {tabs.map((t) => {
-          const count =
-            t.id === "evidence"
-              ? badgeCounts.evidence
-              : t.id === "hypotheses"
-                ? badgeCounts.hypotheses
-                : t.id === "incidents"
-                  ? badgeCounts.report
-                  : null;
-          return (
+      {mode === "forge" ? (
+        <nav className="border-b border-line px-5 flex gap-5">
+          {tabs.map((t) => (
             <button
               key={t.id}
               onClick={() => setTab(t.id)}
-              className={`py-2.5 text-[12.5px] border-b-2 -mb-px transition-colors flex items-center gap-1.5 ${
-                tab === t.id
-                  ? mode === "scout"
-                    ? "border-signal text-ink"
-                    : "border-critical text-ink"
-                  : "border-transparent text-ink-dim hover:text-ink"
+              className={`py-2.5 text-[12.5px] border-b-2 -mb-px transition-colors ${
+                tab === t.id ? "border-critical text-ink" : "border-transparent text-ink-dim hover:text-ink"
               }`}
             >
               {t.label}
-              {count !== null ? (
-                <span className="font-mono text-[10.5px] px-1.5 py-[1px] rounded-full bg-surface-raised border border-line-strong text-ink-dim">
-                  {count}
-                </span>
-              ) : null}
             </button>
-          );
-        })}
-      </nav>
+          ))}
+        </nav>
+      ) : (
+        <nav className="border-b border-line px-5 py-2.5 flex items-center gap-4">
+          <button
+            onClick={() => setTab("scope")}
+            className={`text-[12px] font-mono pb-0.5 border-b transition-colors ${
+              tab === "scope" ? "border-signal text-ink" : "border-transparent text-ink-dim hover:text-ink"
+            }`}
+          >
+            Scope &amp; target
+          </button>
+          <div className="w-px h-4 bg-line" />
+          <div className="flex items-stretch">
+            {SCOUT_TABS.filter((t) => t.id !== "scope").map((t, i) => {
+              const count =
+                t.id === "evidence"
+                  ? badgeCounts.evidence
+                  : t.id === "hypotheses"
+                    ? badgeCounts.hypotheses
+                    : t.id === "incidents"
+                      ? badgeCounts.report
+                      : null;
+              const active = tab === t.id;
+              return (
+                <div key={t.id} className="flex items-center">
+                  {i > 0 ? <span className="text-ink-faint px-1.5 text-[13px]">›</span> : null}
+                  <button
+                    onClick={() => setTab(t.id)}
+                    className={`flex items-center gap-2 pl-3 pr-2.5 py-1.5 rounded-sm border-l-2 transition-colors ${
+                      active ? "border-signal bg-signal/5 text-ink" : "border-transparent text-ink-dim hover:text-ink"
+                    }`}
+                  >
+                    <span className="text-[12.5px]">{t.label}</span>
+                    {active && t.id === "cockpit" && passActive ? (
+                      <span className="w-1.5 h-1.5 rounded-full bg-signal animate-pulse" />
+                    ) : null}
+                    {count !== null ? (
+                      <span className="font-mono text-[10.5px] px-1.5 py-[1px] rounded-sm bg-surface-raised border border-line-strong text-ink-dim">
+                        {count}
+                      </span>
+                    ) : null}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </nav>
+      )}
 
       {mode === "scout" ? <RunBar passActive={passActive} refreshKey={runBarRefresh} /> : null}
 

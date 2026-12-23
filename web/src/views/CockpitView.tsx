@@ -56,7 +56,7 @@ export function CockpitView({
 
   return (
     <div className="flex flex-col gap-4">
-      <ToolCoordinator events={liveToolEvents} />
+      <ToolCoordinator events={liveToolEvents} target={target || status?.last_target} />
       <div className="grid grid-cols-4 gap-4">
         <Panel>
           <div className="text-ink-dim text-[11.5px] mb-1">Circuit breaker</div>
