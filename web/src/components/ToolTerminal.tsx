@@ -67,7 +67,9 @@ export function ToolCoordinator({ events, target }: { events: ToolEvent[]; targe
   void tick;
 
   const logLines = events.filter(
-    (e) => e.kind === "log" && (!filter || e.item_id === filter || e.sub_item_id === filter),
+    (e) =>
+      (e.kind === "log" || e.kind === "tool_stdout") &&
+      (!filter || e.item_id === filter || e.sub_item_id === filter || e.tool_id === filter),
   );
 
   useEffect(() => {
@@ -140,7 +142,10 @@ export function ToolCoordinator({ events, target }: { events: ToolEvent[]; targe
             logLines.map((ev, i) => (
               <div key={i}>
                 <span className="text-ink-faint">{new Date(ev.ts * 1000).toLocaleTimeString()}</span>{" "}
-                <span style={{ color: logTone(ev.text) }}>{ev.text}</span>
+                {ev.kind === "tool_stdout" ? (
+                  <span className="text-ink-faint">[{ev.tool_id}]</span>
+                ) : null}{" "}
+                <span style={{ color: logTone(ev.text) }}>{ev.text || <>&nbsp;</>}</span>
               </div>
             ))
           )}

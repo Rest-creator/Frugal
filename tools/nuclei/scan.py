@@ -150,6 +150,7 @@ def analyze(
         target=target_url,
         scope_policy=scope_policy,
         timeout=container_timeout,
+        on_line=lambda stream, line: print(line, file=(sys.stderr if stream == "stderr" else sys.stdout), flush=True)
     )
     partial_hits = parse_nuclei_jsonl(res.stdout)
     if res.timed_out:

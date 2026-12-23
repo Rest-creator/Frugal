@@ -473,6 +473,7 @@ def run_probe_pass(
     on_event: Callable[[str], None] | None = None,
     on_step: Callable[[str, str], None] | None = None,
     on_telemetry: Callable[[dict], None] | None = None,
+    on_line: Callable[[str, str], None] | None = None,
     health_prober: Callable | None = None,
     reset_breaker: bool = False,
     now: float | None = None,
@@ -566,6 +567,7 @@ def run_probe_pass(
         exec_kwargs["on_event"] = on_event
         exec_kwargs["on_step"] = on_step
         exec_kwargs["on_telemetry"] = on_telemetry
+        exec_kwargs["on_line"] = on_line
     result = exec_fn(selected["id"], chosen_target, **exec_kwargs)
 
     state.update({

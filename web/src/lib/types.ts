@@ -192,7 +192,7 @@ export interface ProbeRunRecord {
 export interface ToolEvent {
   run_id: string;
   ts: number;
-  kind: "log" | "tool_start" | "tool_done" | "health" | "fact_discovered";
+  kind: "log" | "tool_start" | "tool_done" | "health" | "fact_discovered" | "tool_stdout";
   text?: string;
   item_id?: string;
   sub_item_id?: string;

@@ -95,6 +95,7 @@ def analyze(target_path: str) -> tuple[int, list[dict], str | None]:
         cache_volume=CACHE_VOLUME,
         network_mode="bridge",
         timeout=240,
+        on_line=lambda stream, line: print(line, file=(sys.stderr if stream == "stderr" else sys.stdout), flush=True)
     )
     if not res.ok:
         return 2, [], res.error

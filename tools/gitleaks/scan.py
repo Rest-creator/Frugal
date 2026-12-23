@@ -84,6 +84,7 @@ def analyze(target_path: str) -> tuple[int, list[dict], str | None]:
         mount_path=target,
         network_mode="none",
         timeout=180,
+        on_line=lambda stream, line: print(line, file=(sys.stderr if stream == "stderr" else sys.stdout), flush=True)
     )
     if not res.ok:
         return 2, [], res.error

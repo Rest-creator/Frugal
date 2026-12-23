@@ -13,6 +13,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Callable
@@ -93,6 +94,54 @@ def emit_upgrade_request(
     return record, out_path, "emitted"
 
 
+def _run_subprocess_streaming(
+    cmd: list[str],
+    *,
+    cwd: str,
+    timeout: int,
+    on_line: Callable[[str, str], None] | None,
+) -> subprocess.CompletedProcess:
+    """`subprocess.run`-alike that also tails stdout/stderr live via `on_line`.
+
+    Falls back to the plain blocking call when `on_line` is None, since that
+    path is cheaper and already battle-tested. Raises `subprocess.TimeoutExpired`
+    on timeout, matching `subprocess.run`'s contract so callers need no changes.
+    """
+    if on_line is None:
+        return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+
+    proc = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
+    out_lines: list[str] = []
+    err_lines: list[str] = []
+
+    def _pump(stream, stream_name: str, sink: list[str]) -> None:
+        for line in iter(stream.readline, ""):
+            sink.append(line)
+            try:
+                on_line(stream_name, line.rstrip("\n"))
+            except Exception:
+                pass
+        stream.close()
+
+    t_out = threading.Thread(target=_pump, args=(proc.stdout, "stdout", out_lines), daemon=True)
+    t_err = threading.Thread(target=_pump, args=(proc.stderr, "stderr", err_lines), daemon=True)
+    t_out.start()
+    t_err.start()
+
+    try:
+        returncode = proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+        t_out.join(timeout=5)
+        t_err.join(timeout=5)
+        raise subprocess.TimeoutExpired(cmd, timeout, output="".join(out_lines), stderr="".join(err_lines))
+
+    t_out.join(timeout=5)
+    t_err.join(timeout=5)
+    return subprocess.CompletedProcess(cmd, returncode, "".join(out_lines), "".join(err_lines))
+
+
 def _parse_alert_lines(stdout: str, tool_id: str, target: str, angle: dict) -> list[dict]:
     findings: list[dict] = []
     for line in stdout.splitlines():
@@ -115,7 +164,8 @@ def _parse_alert_lines(stdout: str, tool_id: str, target: str, angle: dict) -> l
 
 
 def _default_probe_executor(
-    item: dict, target: str, angle: dict, *, scope_policy: dict | None, scope_path: Path
+    item: dict, target: str, angle: dict, *, scope_policy: dict | None, scope_path: Path,
+    on_line: Callable[[str, str], None] | None = None,
 ) -> dict:
     script_path = Path(item["path"]).resolve()
     timeout_s = int(angle.get("max_duration_s", 60)) + 10
@@ -132,6 +182,7 @@ def _default_probe_executor(
             network_target=target if _is_network_target(target) else None,
             scope_policy=scope_policy,
             scope_path=scope_path,
+            on_line=on_line,
         )
         events: list[dict] = []
         out_file = out_dir / "events.jsonl"
@@ -151,7 +202,8 @@ def _default_probe_executor(
 
 
 def _default_profile_executor(
-    item: dict, target: str, angle: dict, *, scope_policy: dict | None, scope_path: Path
+    item: dict, target: str, angle: dict, *, scope_policy: dict | None, scope_path: Path,
+    on_line: Callable[[str, str], None] | None = None,
 ) -> dict:
     if str(ROOT / "tools") not in sys.path:
         sys.path.insert(0, str(ROOT / "tools"))
@@ -193,8 +245,9 @@ def _default_profile_executor(
         else:
             proc_timeout = timeout_s
 
+        line_cb = (lambda stream, line: on_line(tid, line)) if on_line else None
         try:
-            proc = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True, timeout=proc_timeout)
+            proc = _run_subprocess_streaming(cmd, cwd=str(ROOT), timeout=proc_timeout, on_line=line_cb)
         except subprocess.TimeoutExpired as exc:
             partial_out = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
             partial_err = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
@@ -270,6 +323,7 @@ def execute_arsenal_item(
     on_event: Callable[[str], None] | None = None,
     on_step: Callable[[str, str], None] | None = None,
     on_telemetry: Callable[[dict], None] | None = None,
+    on_line: Callable[[str, str], None] | None = None,
     reconcile: bool = True,
     report_dir: Path | None = None,
     report_auto_write: bool | None = None,
@@ -314,7 +368,7 @@ def execute_arsenal_item(
             on_event(f"▶ Firing {sub_item['id']} -> {sub_target} (angle: {angle_lbl})")
         t0 = time.monotonic()
         fn = p_exec if sub_item["kind"] == "probe" else f_exec
-        res = fn(sub_item, sub_target, clamped, scope_policy=active_policy, scope_path=scope_path)
+        res = fn(sub_item, sub_target, clamped, scope_policy=active_policy, scope_path=scope_path, on_line=on_line)
         elapsed_s = time.monotonic() - t0
         elapsed_ms = int(elapsed_s * 1000)
         executed_tools.update(res.get("tool_ids") or [sub_item["id"]])

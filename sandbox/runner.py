@@ -15,9 +15,11 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -217,8 +219,17 @@ def run_docker_tool(
     read_only_rootfs: bool = True,
     tmpfs_spec: str = config.DEFAULT_SANDBOX_TMPFS_SPEC,
     user: str | None = None,
+    on_line: Callable[[str, str], None] | None = None,
 ) -> DockerRunResult:
-    """Execute a container image with strict scope, privilege, and resource bounds."""
+    """Execute a container image with strict scope, privilege, and resource bounds.
+
+    When `on_line` is given, stdout/stderr are streamed to it line-by-line as the
+    container produces them (`on_line(stream_name, text)`, stream_name "stdout" or
+    "stderr"), instead of only becoming visible once the container exits — so a
+    long-running scanner's output can drive a live terminal in real time. The full
+    text is still accumulated and returned in the final `DockerRunResult`, so every
+    existing caller's post-hoc parsing (e.g. JSONL finding extraction) is unaffected.
+    """
     scope_ok, scope_err = _check_network_scope(
         network_mode, target, scope_policy=scope_policy, scope_path=scope_path
     )
@@ -267,10 +278,74 @@ def run_docker_tool(
         container_name=cname,
     )
 
+    if on_line is None:
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            # Best-effort stop orphaned container so it does not linger after timeout
+            try:
+                subprocess.run(["docker", "rm", "-f", cname], capture_output=True, text=True, timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            return DockerRunResult(
+                ok=False,
+                returncode=124,
+                stdout=_coerce_text(exc.stdout),
+                stderr=_coerce_text(exc.stderr),
+                error=f"docker container timed out after {timeout}s ({image})",
+                timed_out=True,
+            )
+        except OSError as exc:
+            return DockerRunResult(ok=False, returncode=-1, stdout="", stderr="", error=str(exc))
+
+        return DockerRunResult(
+            ok=True,
+            returncode=proc.returncode,
+            stdout=proc.stdout,
+            stderr=proc.stderr,
+            error=None,
+        )
+
+    return _run_streaming(cmd, cname, image, timeout, on_line)
+
+
+def _run_streaming(
+    cmd: list[str],
+    cname: str,
+    image: str,
+    timeout: int,
+    on_line: Callable[[str, str], None],
+) -> DockerRunResult:
+    """`docker run` variant that tails stdout/stderr line-by-line as they arrive."""
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-    except subprocess.TimeoutExpired as exc:
-        # Best-effort stop orphaned container so it does not linger after timeout
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
+    except OSError as exc:
+        return DockerRunResult(ok=False, returncode=-1, stdout="", stderr="", error=str(exc))
+
+    out_lines: list[str] = []
+    err_lines: list[str] = []
+
+    def _pump(stream, stream_name: str, sink: list[str]) -> None:
+        for line in iter(stream.readline, ""):
+            sink.append(line)
+            try:
+                on_line(stream_name, line.rstrip("\n"))
+            except Exception:
+                pass
+        stream.close()
+
+    t_out = threading.Thread(target=_pump, args=(proc.stdout, "stdout", out_lines), daemon=True)
+    t_err = threading.Thread(target=_pump, args=(proc.stderr, "stderr", err_lines), daemon=True)
+    t_out.start()
+    t_err.start()
+
+    try:
+        returncode = proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+        t_out.join(timeout=5)
+        t_err.join(timeout=5)
         try:
             subprocess.run(["docker", "rm", "-f", cname], capture_output=True, text=True, timeout=5)
         except (OSError, subprocess.TimeoutExpired):
@@ -278,19 +353,20 @@ def run_docker_tool(
         return DockerRunResult(
             ok=False,
             returncode=124,
-            stdout=_coerce_text(exc.stdout),
-            stderr=_coerce_text(exc.stderr),
+            stdout="".join(out_lines),
+            stderr="".join(err_lines),
             error=f"docker container timed out after {timeout}s ({image})",
             timed_out=True,
         )
-    except OSError as exc:
-        return DockerRunResult(ok=False, returncode=-1, stdout="", stderr="", error=str(exc))
+
+    t_out.join(timeout=5)
+    t_err.join(timeout=5)
 
     return DockerRunResult(
         ok=True,
-        returncode=proc.returncode,
-        stdout=proc.stdout,
-        stderr=proc.stderr,
+        returncode=returncode,
+        stdout="".join(out_lines),
+        stderr="".join(err_lines),
         error=None,
     )
 
@@ -308,6 +384,7 @@ def run_python_in_sandbox(
     cpus: str = config.DEFAULT_SANDBOX_CPUS,
     memory: str = config.DEFAULT_SANDBOX_MEMORY,
     user: str | None = None,
+    on_line: Callable[[str, str], None] | None = None,
 ) -> DockerRunResult:
     """Run an untrusted Python script inside an isolated, read-only container."""
     resolved_script = script_path.expanduser().resolve()
@@ -365,4 +442,5 @@ def run_python_in_sandbox(
         cpus=cpus,
         memory=memory,
         user=effective_user,
+        on_line=on_line,
     )

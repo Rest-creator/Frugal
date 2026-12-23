@@ -35,7 +35,10 @@ def _make_tool_event_emitters(run_id: str, events_path: Path = config.TOOL_EVENT
     def on_telemetry(payload: dict) -> None:
         _append(dict(payload))
 
-    return on_event, on_telemetry
+    def on_line(tool_id: str, text: str) -> None:
+        _append({"kind": "tool_stdout", "tool_id": tool_id, "text": text})
+
+    return on_event, on_telemetry, on_line
 
 
 def _load_open_upgrade_requests(candidates_dir: Path = config.CANDIDATES_DIR) -> list[dict]:
@@ -99,7 +102,7 @@ def cmd_probe_once(args: argparse.Namespace) -> int:
     ledger_path = Path(args.ledger) if args.ledger else config.INCIDENTS_LEDGER_FILE
 
     run_id = uuid.uuid4().hex[:12]
-    on_event, on_telemetry = _make_tool_event_emitters(run_id)
+    on_event, on_telemetry, on_line = _make_tool_event_emitters(run_id)
 
     outcome = probe_loop.run_probe_pass(
         target=args.target,
@@ -110,6 +113,7 @@ def cmd_probe_once(args: argparse.Namespace) -> int:
         reset_breaker=bool(getattr(args, "reset_breaker", False)),
         on_event=on_event,
         on_telemetry=on_telemetry,
+        on_line=on_line,
     )
     outcome["tool_events_run_id"] = run_id
     if args.json:
