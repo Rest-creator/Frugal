@@ -1,12 +1,34 @@
 """Scout routes: target scope, arsenal, probing, and the incident ledger."""
 from __future__ import annotations
 
+import json
+import time
+
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+import config
 from .cli_bridge import CliError, run_cli
 
 router = APIRouter(prefix="/api/scout", tags=["scout"])
+
+# Per-probe-run outcomes are durable JSONL under reports/, one line per
+# `probe once` call, so the UI has run history to read instead of only the
+# latest ledger state — `adversarial_runner`'s own per-run events.jsonl
+# lives in a temp dir and is discarded once the sandbox exits.
+PROBE_RUNS_FILE = config.REPORTS_DIR / "probe_runs.jsonl"
+
+
+def _append_probe_run(target: str | None, item: str | None, outcome) -> None:
+    PROBE_RUNS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    record = {
+        "ts": time.time(),
+        "target": target,
+        "item": item,
+        "outcome": outcome,
+    }
+    with PROBE_RUNS_FILE.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(record) + "\n")
 
 
 def _call(args: list[str]):
@@ -117,7 +139,28 @@ def probe_once(target: str | None = None, item: str | None = None):
         args += ["--target", target]
     if item:
         args += ["--item", item]
-    return _call(args)
+    outcome = _call(args)
+    _append_probe_run(target, item, outcome)
+    return outcome
+
+
+@router.get("/probe/runs")
+def probe_runs(limit: int = 50):
+    """Durable history of `probe once` outcomes (newest last), so the UI
+    can show a run timeline without re-running anything or scraping text."""
+    if not PROBE_RUNS_FILE.exists():
+        return []
+    lines = PROBE_RUNS_FILE.read_text(encoding="utf-8").splitlines()
+    records = []
+    for line in lines[-max(limit, 0):]:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            records.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return records
 
 
 @router.get("/probe/status")

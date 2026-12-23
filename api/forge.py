@@ -28,7 +28,12 @@ def list_upgrades():
 
 @router.post("/upgrades/eval")
 def eval_upgrade(request_id: str | None = None, deterministic: bool = False, provider: str = "auto"):
-    args = ["upgrades", "--eval", request_id or ""]
+    # `upgrades --eval` (cmd_upgrades) requires a request_id; the "defaults
+    # to oldest open request" behavior lives in `igm eval` (cmd_igm_eval),
+    # so that's the subcommand to call when request_id is omitted.
+    args = ["igm", "eval"]
+    if request_id:
+        args.append(request_id)
     if deterministic:
         args.append("--deterministic")
     args += ["--provider", provider]
