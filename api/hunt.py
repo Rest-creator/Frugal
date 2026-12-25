@@ -168,14 +168,9 @@ class HuntController:
             if not allowed:
                 raise PermissionError(f"SCOPE BLOCKED: {reason}")
             return
-        resolved = Path(target).expanduser().resolve()
-        root = config.ROOT.resolve()
-        try:
-            resolved.relative_to(root)
-        except ValueError as exc:
-            raise PermissionError(
-                f"SCOPE BLOCKED: local path '{target}' is outside repository root."
-            ) from exc
+        allowed, reason = scope_mod.validate_path(target, scope_path=config.SCOPE_FILE)
+        if not allowed:
+            raise PermissionError(f"SCOPE BLOCKED: {reason}")
 
     def _resolve_requested_targets(
         self,

@@ -9,6 +9,7 @@ import type {
   Hypothesis,
   HypothesisRunResponse,
   Incident,
+  ScopePolicy,
   ToolEvent,
   ToolsCatalogResponse,
   WsEvent,
@@ -96,6 +97,7 @@ export default function App() {
   const [toolsCatalog, setToolsCatalog] = useState<ToolsCatalogResponse | null>(null);
   const [toolsLoading, setToolsLoading] = useState(false);
   const [huntStatus, setHuntStatus] = useState<HuntStatus | null>(null);
+  const [scopePolicy, setScopePolicy] = useState<ScopePolicy | null>(null);
 
   const handleEvent = useCallback((ev: WsEvent) => {
     if (ev.type === "tool_event") {
@@ -133,6 +135,7 @@ export default function App() {
   useEffect(() => {
     if (!hasKey) return;
     api.huntStatus().then((s) => setHuntStatus(s as HuntStatus)).catch(() => {});
+    api.getTarget().then((s) => setScopePolicy(s as ScopePolicy)).catch(() => {});
   }, [hasKey, runBarRefresh]);
 
   useEffect(() => {
@@ -359,7 +362,8 @@ export default function App() {
                 loading={toolsLoading}
                 onRefresh={() => loadTools(true)}
                 passActive={passActive || Boolean(huntStatus?.active)}
-                onFireArsenal={(itemId) => handleFireArsenalItem(itemId)}
+                authorizedPaths={scopePolicy?.allowlisted_paths ?? []}
+                onFireArsenal={(itemId, target) => handleFireArsenalItem(itemId, target)}
               />
             ) : null}
             {tab === "cockpit" ? (

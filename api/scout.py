@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
+import subprocess
 import time
 from pathlib import Path
 
@@ -63,9 +65,13 @@ class TargetSetRequest(BaseModel):
     allow_host: list[str] | None = None
     allow_cidr: list[str] | None = None
     allow_url: list[str] | None = None
+    allow_path: list[str] | None = None
+    allow_repo: list[str] | None = None
     add_host: list[str] | None = None
     add_cidr: list[str] | None = None
     add_url: list[str] | None = None
+    add_path: list[str] | None = None
+    add_repo: list[str] | None = None
     max_rps: float | None = None
     max_concurrency: int | None = None
     max_duration: int | None = None
@@ -86,12 +92,24 @@ def set_target(body: TargetSetRequest):
         args += ["--allow-cidr", cidr]
     for url in body.allow_url or []:
         args += ["--allow-url", url]
+    if body.allow_path is not None:
+        if body.allow_path:
+            for path in body.allow_path:
+                args += ["--allow-path", path]
+        else:
+            args += ["--allow-path", ""]
+    for repo in body.allow_repo or []:
+        args += ["--allow-repo", repo]
     for host in body.add_host or []:
         args += ["--add-host", host]
     for cidr in body.add_cidr or []:
         args += ["--add-cidr", cidr]
     for url in body.add_url or []:
         args += ["--add-url", url]
+    for path in body.add_path or []:
+        args += ["--add-path", path]
+    for repo in body.add_repo or []:
+        args += ["--add-repo", repo]
     if body.max_rps is not None:
         args += ["--max-rps", str(body.max_rps)]
     if body.max_concurrency is not None:
@@ -101,6 +119,147 @@ def set_target(body: TargetSetRequest):
     if body.clear:
         args.append("--clear")
     return _call(args)
+
+
+_GH_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+
+
+@router.get("/codebases/local")
+def list_local_codebases():
+    """List immediate subdirectories under the parent projects folder (`~/Projects`)
+    with git status and whether each path is currently authorized in `scope.json`."""
+    projects_root = config.ROOT.parent.resolve()
+    policy = scope_mod.load_scope(config.SCOPE_FILE) or {}
+    allowed_paths = {
+        str(Path(p).expanduser().resolve())
+        for p in (policy.get("allowlisted_paths") or [])
+        if isinstance(p, str) and p.strip()
+    }
+    items: list[dict] = []
+    if projects_root.is_dir():
+        for entry in sorted(projects_root.iterdir(), key=lambda p: p.name.lower()):
+            if entry.name.startswith(".") or not entry.is_dir():
+                continue
+            resolved = str(entry.resolve())
+            items.append({
+                "name": entry.name,
+                "path": resolved,
+                "is_git": (entry / ".git").exists(),
+                "authorized": resolved in allowed_paths,
+            })
+    return {"projects_root": str(projects_root), "codebases": items}
+
+
+@router.get("/github/repos")
+def list_github_repos(limit: int = 50):
+    """List repositories accessible via the locally authenticated `gh` CLI."""
+    gh_bin = shutil.which("gh")
+    if not gh_bin:
+        return {"available": False, "error": "`gh` CLI not found on PATH.", "repos": []}
+    eff_limit = max(1, min(int(limit), 100))
+    try:
+        proc = subprocess.run(
+            [
+                gh_bin,
+                "repo",
+                "list",
+                "--limit",
+                str(eff_limit),
+                "--json",
+                "nameWithOwner,url,isPrivate,updatedAt,defaultBranchRef",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"available": False, "error": f"Failed to run `gh repo list`: {exc}", "repos": []}
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout).strip().splitlines()[:1]
+        return {"available": False, "error": err[0] if err else "`gh` auth required.", "repos": []}
+    try:
+        raw = json.loads(proc.stdout or "[]")
+    except json.JSONDecodeError as exc:
+        return {"available": False, "error": f"Invalid JSON from `gh`: {exc}", "repos": []}
+
+    policy = scope_mod.load_scope(config.SCOPE_FILE) or {}
+    allowed_repos = set(policy.get("allowlisted_repos") or [])
+    repos = [
+        {
+            "nameWithOwner": r.get("nameWithOwner"),
+            "url": r.get("url"),
+            "isPrivate": bool(r.get("isPrivate")),
+            "updatedAt": r.get("updatedAt"),
+            "defaultBranch": (r.get("defaultBranchRef") or {}).get("name") or "main",
+            "authorized": r.get("nameWithOwner") in allowed_repos,
+        }
+        for r in raw
+        if isinstance(r, dict) and r.get("nameWithOwner")
+    ]
+    return {"available": True, "error": None, "repos": repos}
+
+
+class GithubCloneRequest(BaseModel):
+    repo: str
+
+
+@router.post("/github/clone")
+def clone_github_repo(body: GithubCloneRequest):
+    """Shallow-clone (or fast-forward pull) an authorized GitHub repo via `gh`
+    into `reports/repos/<owner>/<name>` and authorize it in `scope.json`."""
+    repo = body.repo.strip()
+    if not _GH_REPO_RE.match(repo):
+        raise HTTPException(status_code=400, detail=f"Invalid GitHub repo name: {repo!r}")
+    gh_bin = shutil.which("gh")
+    if not gh_bin:
+        raise HTTPException(status_code=422, detail="`gh` CLI is not installed on PATH.")
+
+    owner, name = repo.split("/", 1)
+    dest = (config.REPORTS_DIR / "repos" / owner / name).resolve()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+
+    try:
+        if (dest / ".git").exists():
+            proc = subprocess.run(
+                ["git", "-C", str(dest), "pull", "--ff-only"],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            action = "updated"
+        else:
+            proc = subprocess.run(
+                [gh_bin, "repo", "clone", repo, str(dest), "--", "--depth", "1"],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            action = "cloned"
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise HTTPException(status_code=502, detail=f"GitHub clone/pull failed: {exc}") from exc
+
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout).strip() or f"exit code {proc.returncode}"
+        raise HTTPException(status_code=502, detail=f"GitHub clone/pull failed: {err}")
+
+    policy = scope_mod.load_scope(config.SCOPE_FILE) or scope_mod.default_policy()
+    paths = list(policy.get("allowlisted_paths") or [])
+    if str(dest) not in paths:
+        paths.append(str(dest))
+    repos = list(policy.get("allowlisted_repos") or [])
+    if repo not in repos:
+        repos.append(repo)
+    policy["allowlisted_paths"] = paths
+    policy["allowlisted_repos"] = repos
+    scope_mod.save_scope(policy, scope_path=config.SCOPE_FILE)
+
+    return {
+        "ok": True,
+        "action": action,
+        "repo": repo,
+        "path": str(dest),
+        "scope": scope_mod.load_scope(config.SCOPE_FILE),
+    }
 
 
 @router.get("/target/verify/{target}")
@@ -465,15 +624,9 @@ def _validate_hypothesis_target_fail_closed(target: str) -> None:
             raise HTTPException(status_code=403, detail=f"SCOPE BLOCKED: {reason}")
         return
 
-    resolved = Path(target).expanduser().resolve()
-    root = config.ROOT.resolve()
-    try:
-        resolved.relative_to(root)
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=403,
-            detail=f"SCOPE BLOCKED: local path '{target}' is outside repository root.",
-        ) from exc
+    allowed, reason = scope_mod.validate_path(target, scope_path=config.SCOPE_FILE)
+    if not allowed:
+        raise HTTPException(status_code=403, detail=f"SCOPE BLOCKED: {reason}")
 
 
 @router.post("/hypotheses/{hypothesis_id}/run")

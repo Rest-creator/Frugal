@@ -38,6 +38,8 @@ def default_policy() -> dict:
         "allowlisted_hosts": [],
         "allowlisted_cidrs": [],
         "allowlisted_urls": [],
+        "allowlisted_paths": [],
+        "allowlisted_repos": [],
         "blocked_cidrs": list(DEFAULT_BLOCKED_CIDRS),
         "max_rps": DEFAULT_MAX_RPS,
         "max_concurrency": DEFAULT_MAX_CONCURRENCY,
@@ -52,10 +54,25 @@ def validate_policy(policy: dict) -> list[str]:
     if not isinstance(policy, dict):
         return ["Policy must be a JSON object."]
 
-    for key in ("allowlisted_hosts", "allowlisted_cidrs", "allowlisted_urls", "blocked_cidrs"):
+    for key in (
+        "allowlisted_hosts",
+        "allowlisted_cidrs",
+        "allowlisted_urls",
+        "allowlisted_paths",
+        "allowlisted_repos",
+        "blocked_cidrs",
+    ):
         val = policy.get(key, [])
         if not isinstance(val, list) or not all(isinstance(x, str) for x in val):
             errors.append(f"'{key}' must be a list of strings.")
+
+    home_resolved = Path.home().resolve()
+    for raw_path in policy.get("allowlisted_paths", []):
+        p = Path(raw_path).expanduser().resolve()
+        if str(p) == "/" or p == home_resolved:
+            errors.append(
+                f"Invalid path in allowlisted_paths ('{raw_path}'): refusing root or entire home directory."
+            )
 
     for key in ("allowlisted_cidrs", "blocked_cidrs"):
         for raw in policy.get(key, []):
@@ -103,6 +120,22 @@ def save_scope(policy: dict, scope_path: Path = config.SCOPE_FILE) -> Path:
                 urls.append(https_url)
     normalized["allowlisted_hosts"] = hosts
     normalized["allowlisted_urls"] = urls
+
+    norm_paths: list[str] = []
+    for raw_p in (normalized.get("allowlisted_paths") or []):
+        if isinstance(raw_p, str) and raw_p.strip():
+            resolved_p = str(Path(raw_p.strip()).expanduser().resolve())
+            if resolved_p not in norm_paths:
+                norm_paths.append(resolved_p)
+    normalized["allowlisted_paths"] = norm_paths
+
+    norm_repos: list[str] = []
+    for raw_r in (normalized.get("allowlisted_repos") or []):
+        if isinstance(raw_r, str) and raw_r.strip():
+            cleaned_r = raw_r.strip()
+            if cleaned_r not in norm_repos:
+                norm_repos.append(cleaned_r)
+    normalized["allowlisted_repos"] = norm_repos
 
     # Ensure mandatory blocked CIDRs are always present
     blocked = list(normalized.get("blocked_cidrs") or [])
@@ -270,3 +303,46 @@ def validate_target(
             return True, f"Allowed: all resolved IPs for '{host}' match allowlisted CIDRs."
 
     return False, f"Target '{target}' is not in the authorized scope allowlist."
+
+
+def validate_path(
+    target_path: str,
+    *,
+    policy: dict | None = None,
+    scope_path: Path = config.SCOPE_FILE,
+) -> tuple[bool, str]:
+    """Fail-closed check authorizing local codebase paths for static/repo scans.
+
+    Allows paths equal to or inside an entry in `allowlisted_paths`, or inside
+    `config.ROOT` (self-audit). Rejects missing paths and unallowlisted dirs.
+    """
+    raw = (target_path or "").strip()
+    if not raw:
+        return False, "Empty target path."
+    resolved = Path(raw).expanduser().resolve()
+    if not resolved.exists():
+        return False, f"Path '{resolved}' does not exist."
+
+    # Always allow scanning Frugal's own repo root for self-audit
+    frugal_root = config.ROOT.resolve()
+    try:
+        resolved.relative_to(frugal_root)
+        return True, f"Allowed (Frugal repository self-audit: {frugal_root})."
+    except ValueError:
+        pass
+
+    active_policy = policy if policy is not None else load_scope(scope_path)
+    if active_policy is None:
+        return False, f"No authorized target scope configured (missing {scope_path.name})."
+
+    for allowed_raw in active_policy.get("allowlisted_paths") or []:
+        if not isinstance(allowed_raw, str) or not allowed_raw.strip():
+            continue
+        allowed_path = Path(allowed_raw.strip()).expanduser().resolve()
+        try:
+            resolved.relative_to(allowed_path)
+            return True, f"Allowed by allowlisted path '{allowed_path}'."
+        except ValueError:
+            continue
+
+    return False, f"Path '{resolved}' is not in allowlisted_paths."

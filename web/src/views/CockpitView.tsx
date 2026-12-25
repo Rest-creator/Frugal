@@ -94,9 +94,14 @@ export function CockpitView({
   const [nowMs, setNowMs] = useState(0);
 
   const authorizedTargets = useMemo(() => normalizeAuthorizedTargets(scope), [scope]);
+  const authorizedPaths = useMemo(() => scope?.allowlisted_paths ?? [], [scope]);
   const effectiveSelection =
     selection ||
-    (authorizedTargets.length > 0 ? authorizedTargets[0] : CUSTOM_VALUE);
+    (authorizedTargets.length > 0
+      ? authorizedTargets[0]
+      : authorizedPaths.length > 0
+        ? authorizedPaths[0]
+        : CUSTOM_VALUE);
   const isAllSelected = effectiveSelection === ALL_VALUE;
   const isCustomSelected = effectiveSelection === CUSTOM_VALUE;
   const singleTarget = isCustomSelected
@@ -108,7 +113,7 @@ export function CockpitView({
   // Match arsenal modules to the current target kind so codebase-only profiles
   // (e.g. repo-secret-and-sast-sweep) never fire against live https:// URLs.
   const targetKind: "url" | "path" =
-    isCustomSelected &&
+    !isAllSelected &&
     singleTarget &&
     !singleTarget.startsWith("http://") &&
     !singleTarget.startsWith("https://")
@@ -253,24 +258,45 @@ export function CockpitView({
         <div className="grid grid-cols-1 md:grid-cols-[1fr_240px_110px] gap-2 mb-2">
           <select
             value={effectiveSelection}
-            onChange={(e) => setSelection(e.target.value)}
+            onChange={(e) => {
+              setSelection(e.target.value);
+              setSelectedItem("");
+            }}
             className="rounded-sm border border-line-strong bg-bg px-2.5 py-1.5 text-[12px] font-mono text-ink focus:border-signal-dim"
             aria-label="Authorized target"
           >
             {authorizedTargets.length > 1 ? (
               <option value={ALL_VALUE}>
-                All authorized systems ({authorizedTargets.length} targets)
+                All authorized web systems ({authorizedTargets.length} targets)
               </option>
             ) : null}
-            {authorizedTargets.map((t) => {
-              const runningHere = activeHunts.some((h) => h.target === t);
-              return (
-                <option key={t} value={t}>
-                  {t}
-                  {runningHere ? " (hunting)" : ""}
-                </option>
-              );
-            })}
+            {authorizedTargets.length > 0 ? (
+              <optgroup label="Web targets">
+                {authorizedTargets.map((t) => {
+                  const runningHere = activeHunts.some((h) => h.target === t);
+                  return (
+                    <option key={t} value={t}>
+                      {t}
+                      {runningHere ? " (hunting)" : ""}
+                    </option>
+                  );
+                })}
+              </optgroup>
+            ) : null}
+            {authorizedPaths.length > 0 ? (
+              <optgroup label="Codebases (local & GitHub)">
+                {authorizedPaths.map((p) => {
+                  const runningHere = activeHunts.some((h) => h.target === p);
+                  const shortName = p.split("/").filter(Boolean).pop() ?? p;
+                  return (
+                    <option key={p} value={p}>
+                      {shortName} — {p}
+                      {runningHere ? " (scanning)" : ""}
+                    </option>
+                  );
+                })}
+              </optgroup>
+            ) : null}
             <option value={CUSTOM_VALUE}>Custom URL / path…</option>
           </select>
           <select

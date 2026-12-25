@@ -48,6 +48,8 @@ def cmd_target_show(args: argparse.Namespace) -> int:
     print(f"  Allowlisted hosts : {', '.join(policy.get('allowlisted_hosts', [])) or '(none)'}")
     print(f"  Allowlisted CIDRs : {', '.join(policy.get('allowlisted_cidrs', [])) or '(none)'}")
     print(f"  Allowlisted URLs  : {', '.join(policy.get('allowlisted_urls', [])) or '(none)'}")
+    print(f"  Allowlisted paths : {', '.join(policy.get('allowlisted_paths', [])) or '(none)'}")
+    print(f"  Allowlisted repos : {', '.join(policy.get('allowlisted_repos', [])) or '(none)'}")
     print(f"  Blocked CIDRs     : {', '.join(policy.get('blocked_cidrs', []))}")
     print(
         f"  Rate limits       : max_rps={policy.get('max_rps')}  "
@@ -69,11 +71,21 @@ def cmd_target_set(args: argparse.Namespace) -> int:
     allow_hosts = _split_csv_args(args.allow_host)
     allow_cidrs = _split_csv_args(args.allow_cidr)
     allow_urls = _split_csv_args(args.allow_url)
+    allow_paths = _split_csv_args(getattr(args, "allow_path", None))
+    allow_repos = _split_csv_args(getattr(args, "allow_repo", None))
 
     add_hosts = _split_csv_args(args.add_host)
     add_cidrs = _split_csv_args(args.add_cidr)
     add_urls = _split_csv_args(args.add_url)
+    add_paths = _split_csv_args(getattr(args, "add_path", None))
+    add_repos = _split_csv_args(getattr(args, "add_repo", None))
 
+    if args.allow_path is not None and not allow_paths and args.allow_path == [""]:
+        policy["allowlisted_paths"] = []
+    elif allow_paths:
+        policy["allowlisted_paths"] = allow_paths
+    if allow_repos:
+        policy["allowlisted_repos"] = allow_repos
     if allow_hosts:
         policy["allowlisted_hosts"] = allow_hosts
     if allow_cidrs:
@@ -87,6 +99,10 @@ def cmd_target_set(args: argparse.Namespace) -> int:
         policy["allowlisted_cidrs"] = _dedupe_merge(policy.get("allowlisted_cidrs", []), add_cidrs)
     if add_urls:
         policy["allowlisted_urls"] = _dedupe_merge(policy.get("allowlisted_urls", []), add_urls)
+    if add_paths:
+        policy["allowlisted_paths"] = _dedupe_merge(policy.get("allowlisted_paths", []), add_paths)
+    if add_repos:
+        policy["allowlisted_repos"] = _dedupe_merge(policy.get("allowlisted_repos", []), add_repos)
 
     if args.max_rps is not None:
         policy["max_rps"] = args.max_rps

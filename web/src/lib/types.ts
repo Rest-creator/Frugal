@@ -148,11 +148,48 @@ export interface ScopePolicy {
   allowlisted_hosts: string[];
   allowlisted_cidrs: string[];
   allowlisted_urls: string[];
+  allowlisted_paths?: string[];
+  allowlisted_repos?: string[];
   blocked_cidrs: string[];
   max_rps: number;
   max_concurrency: number;
   max_duration_s: number;
   updated_at: string;
+}
+
+export interface LocalCodebase {
+  name: string;
+  path: string;
+  is_git: boolean;
+  authorized: boolean;
+}
+
+export interface LocalCodebasesResponse {
+  projects_root: string;
+  codebases: LocalCodebase[];
+}
+
+export interface GithubRepo {
+  nameWithOwner: string;
+  url: string;
+  isPrivate: boolean;
+  updatedAt: string;
+  defaultBranch: string;
+  authorized: boolean;
+}
+
+export interface GithubReposResponse {
+  available: boolean;
+  error: string | null;
+  repos: GithubRepo[];
+}
+
+export interface GithubCloneResponse {
+  ok: boolean;
+  action: "cloned" | "updated";
+  repo: string;
+  path: string;
+  scope: ScopePolicy;
 }
 
 export interface ArsenalItem {

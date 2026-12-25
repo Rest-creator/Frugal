@@ -277,6 +277,8 @@ def _default_profile_executor(
             if tid == "katana" and angle.get("depth") is not None:
                 cmd.extend(["--depth", str(int(angle["depth"]))])
             proc_timeout = max_dur + 12
+        elif tid in ("gitleaks", "trivy", "semgrep"):
+            proc_timeout = max(timeout_s, min(int(angle.get("max_duration_s") or 180), 240))
         else:
             proc_timeout = timeout_s
 

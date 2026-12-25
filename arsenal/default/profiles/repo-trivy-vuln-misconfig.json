@@ -1,0 +1,14 @@
+{
+  "id": "repo-trivy-vuln-misconfig",
+  "kind": "profile",
+  "version": "1.0.0",
+  "tool_id": "trivy",
+  "target_types": ["path"],
+  "description": "Offline Trivy CVE, secret, and IaC misconfiguration scan (aquasec/trivy fs) using cached DB.",
+  "angle": {
+    "name": "trivy-offline-fs",
+    "concurrency": 1,
+    "timeout_s": 180,
+    "max_duration_s": 180
+  }
+}

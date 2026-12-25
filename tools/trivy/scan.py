@@ -78,6 +78,10 @@ def analyze(target_path: str) -> tuple[int, list[dict], str | None]:
     target = Path(target_path).expanduser().resolve()
     container_source = f"/target/{target.name}" if target.is_file() else "/target"
 
+    img_ok, img_detail = docker_runner.image_available(IMAGE)
+    if not img_ok:
+        return 3, [], img_detail
+
     res = docker_runner.run_docker_tool(
         IMAGE,
         [
@@ -86,6 +90,11 @@ def analyze(target_path: str) -> tuple[int, list[dict], str | None]:
             "vuln,secret,misconfig",
             "--severity",
             "MEDIUM,HIGH,CRITICAL",
+            "--skip-db-update",
+            "--skip-java-db-update",
+            "--offline-scan",
+            "--skip-dirs",
+            ".git,node_modules,.venv,venv,dist,build,.next",
             "--format",
             "json",
             "--quiet",
@@ -93,7 +102,7 @@ def analyze(target_path: str) -> tuple[int, list[dict], str | None]:
         ],
         mount_path=target,
         cache_volume=CACHE_VOLUME,
-        network_mode="bridge",
+        network_mode="none",
         timeout=240,
         on_line=lambda stream, line: print(line, file=(sys.stderr if stream == "stderr" else sys.stdout), flush=True)
     )

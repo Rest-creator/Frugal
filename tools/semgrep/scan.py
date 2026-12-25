@@ -53,6 +53,10 @@ def analyze(target_path: str) -> tuple[int, list[dict], str | None]:
     target = Path(target_path).expanduser().resolve()
     container_source = f"/target/{target.name}" if target.is_file() else "/target"
 
+    img_ok, img_detail = docker_runner.image_available(IMAGE)
+    if not img_ok:
+        return 3, [], img_detail
+
     res = docker_runner.run_docker_tool(
         IMAGE,
         [

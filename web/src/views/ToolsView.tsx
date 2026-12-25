@@ -18,13 +18,15 @@ export function ToolsView({
   loading,
   onRefresh,
   passActive,
+  authorizedPaths,
   onFireArsenal,
 }: {
   catalog: ToolsCatalogResponse | null;
   loading: boolean;
   onRefresh: () => void;
   passActive: boolean;
-  onFireArsenal: (itemId: string) => void;
+  authorizedPaths: string[];
+  onFireArsenal: (itemId: string, target?: string) => void;
 }) {
   const [filter, setFilter] = useState<FilterId>("all");
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -215,13 +217,21 @@ export function ToolsView({
                 </div>
                 {(() => {
                   const isPathOnly = !item.target_types.includes("url") && item.target_types.includes("path");
+                  const firstPath = authorizedPaths[0];
+                  const disabled = passActive || (isPathOnly && !firstPath);
                   return (
                     <Button
                       variant="primary"
-                      disabled={passActive || isPathOnly}
-                      onClick={() => onFireArsenal(item.id)}
+                      disabled={disabled}
+                      onClick={() => onFireArsenal(item.id, isPathOnly ? firstPath : undefined)}
                     >
-                      {isPathOnly ? "Codebase path only" : passActive ? "Active…" : "Fire in Coordinator"}
+                      {isPathOnly && !firstPath
+                        ? "Authorize a codebase first"
+                        : passActive
+                          ? "Active…"
+                          : isPathOnly
+                            ? `Scan ${firstPath.split("/").filter(Boolean).pop()}`
+                            : "Fire in Coordinator"}
                     </Button>
                   );
                 })()}

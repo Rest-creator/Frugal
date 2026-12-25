@@ -1,0 +1,14 @@
+{
+  "id": "repo-semgrep-sast",
+  "kind": "profile",
+  "version": "1.0.0",
+  "tool_id": "semgrep",
+  "target_types": ["path"],
+  "description": "Multi-language SAST scan (p/security-audit rules) via semgrep/semgrep container.",
+  "angle": {
+    "name": "semgrep-security-audit",
+    "concurrency": 1,
+    "timeout_s": 180,
+    "max_duration_s": 180
+  }
+}

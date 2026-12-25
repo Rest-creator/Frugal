@@ -40,6 +40,13 @@ export const api = {
     request("/scout/target", { method: "POST", body: JSON.stringify(body) }),
   verifyTarget: (target: string) =>
     request(`/scout/target/verify/${encodeURIComponent(target)}`),
+  listLocalCodebases: () => request("/scout/codebases/local"),
+  listGithubRepos: () => request("/scout/github/repos"),
+  cloneGithubRepo: (repo: string) =>
+    request("/scout/github/clone", {
+      method: "POST",
+      body: JSON.stringify({ repo }),
+    }),
 
   listArsenal: () => request("/scout/arsenal"),
   getTools: (refresh = false) => request(`/scout/tools${refresh ? "?refresh=true" : ""}`),
