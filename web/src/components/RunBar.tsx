@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import type { ProbeStatus, ScopePolicy } from "../lib/types";
 import { StatusPill } from "./ui";
@@ -11,13 +11,20 @@ function formatElapsed(ms: number) {
   return `${mm}:${ss}`;
 }
 
-export function RunBar({ passActive, refreshKey }: { passActive: boolean; refreshKey: number }) {
+export function RunBar({
+  passActive,
+  passStartedAt,
+  refreshKey,
+}: {
+  passActive: boolean;
+  passStartedAt: number | null;
+  refreshKey: number;
+}) {
   const [scope, setScope] = useState<ScopePolicy | null>(null);
   const [status, setStatus] = useState<ProbeStatus | null>(null);
-  const [elapsedMs, setElapsedMs] = useState(0);
+  const [nowMs, setNowMs] = useState(0);
   const [copied, setCopied] = useState(false);
   const [killing, setKilling] = useState(false);
-  const startRef = useRef<number | null>(null);
 
   useEffect(() => {
     api.getTarget().then((s) => setScope(s as ScopePolicy)).catch(() => {});
@@ -25,17 +32,14 @@ export function RunBar({ passActive, refreshKey }: { passActive: boolean; refres
   }, [refreshKey]);
 
   useEffect(() => {
-    if (!passActive) {
-      startRef.current = null;
-      return;
-    }
-    startRef.current = Date.now();
-    setElapsedMs(0);
+    if (!passActive || passStartedAt === null) return;
     const id = setInterval(() => {
-      if (startRef.current) setElapsedMs(Date.now() - startRef.current);
+      setNowMs(Date.now());
     }, 1000);
     return () => clearInterval(id);
-  }, [passActive]);
+  }, [passActive, passStartedAt]);
+
+  const elapsedMs = passActive && passStartedAt !== null && nowMs >= passStartedAt ? nowMs - passStartedAt : 0;
 
   const scopeConfigured = Boolean(
     scope && (scope.allowlisted_hosts.length || scope.allowlisted_cidrs.length || scope.allowlisted_urls.length),

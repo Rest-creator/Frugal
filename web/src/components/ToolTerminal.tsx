@@ -34,7 +34,7 @@ function logTone(text: string | undefined) {
 
 export function ToolCoordinator({ events, target }: { events: ToolEvent[]; target?: string | null }) {
   const [filter, setFilter] = useState<string | null>(null);
-  const [tick, setTick] = useState(0);
+  const [nowMs, setNowMs] = useState(0);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const lanes = new Map<string, Lane>();
@@ -60,11 +60,13 @@ export function ToolCoordinator({ events, target }: { events: ToolEvent[]; targe
   const anyRunning = [...lanes.values()].some((l) => l.status === "running");
   useEffect(() => {
     if (!anyRunning) return;
-    const id = setInterval(() => setTick((t) => t + 1), 1000);
-    return () => clearInterval(id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const t0 = setTimeout(() => setNowMs(Date.now()), 0);
+    const id = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => {
+      clearTimeout(t0);
+      clearInterval(id);
+    };
   }, [anyRunning]);
-  void tick;
 
   const logLines = events.filter(
     (e) =>
@@ -86,7 +88,10 @@ export function ToolCoordinator({ events, target }: { events: ToolEvent[]; targe
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             {[...lanes.values()].map((lane) => {
-              const live = lane.status === "running" && lane.startTs ? Date.now() / 1000 - lane.startTs : null;
+              const live =
+                lane.status === "running" && lane.startTs && nowMs > 0
+                  ? Math.max(0, nowMs / 1000 - lane.startTs)
+                  : null;
               const duration = live != null ? live * 1000 : lane.elapsedMs;
               return (
                 <button

@@ -2,12 +2,18 @@
 from __future__ import annotations
 
 import json
+import re
 import time
+from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 import config
+import scope as scope_mod
+from ai import agent_bridge, hypotheses as hypotheses_mod
+from arsenal import registry as arsenal_registry
+from reporter.jsonl_log import append_jsonl_rotated, tail_jsonl
 from .cli_bridge import CliError, CliKilled, kill_active_pass, run_cli, run_cli_killable
 
 router = APIRouter(prefix="/api/scout", tags=["scout"])
@@ -16,19 +22,23 @@ router = APIRouter(prefix="/api/scout", tags=["scout"])
 # `probe once` call, so the UI has run history to read instead of only the
 # latest ledger state — `adversarial_runner`'s own per-run events.jsonl
 # lives in a temp dir and is discarded once the sandbox exits.
-PROBE_RUNS_FILE = config.REPORTS_DIR / "probe_runs.jsonl"
+PROBE_RUNS_FILE = config.PROBE_RUNS_FILE
+_HYP_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
 def _append_probe_run(target: str | None, item: str | None, outcome) -> None:
-    PROBE_RUNS_FILE.parent.mkdir(parents=True, exist_ok=True)
     record = {
         "ts": time.time(),
         "target": target,
         "item": item,
         "outcome": outcome,
     }
-    with PROBE_RUNS_FILE.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(record) + "\n")
+    append_jsonl_rotated(
+        PROBE_RUNS_FILE,
+        record,
+        max_bytes=config.PROBE_RUNS_MAX_BYTES,
+        backup_count=config.PROBE_RUNS_BACKUP_COUNT,
+    )
 
 
 def _call(args: list[str], *, tolerate_nonzero: bool = False):
@@ -229,19 +239,7 @@ def probe_kill():
 def probe_runs(limit: int = 50):
     """Durable history of `probe once` outcomes (newest last), so the UI
     can show a run timeline without re-running anything or scraping text."""
-    if not PROBE_RUNS_FILE.exists():
-        return []
-    lines = PROBE_RUNS_FILE.read_text(encoding="utf-8").splitlines()
-    records = []
-    for line in lines[-max(limit, 0):]:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            records.append(json.loads(line))
-        except json.JSONDecodeError:
-            continue
-    return records
+    return tail_jsonl(PROBE_RUNS_FILE, limit=max(limit, 0))
 
 
 @router.get("/probe/tool-events")
@@ -250,22 +248,135 @@ def probe_tool_events(run_id: str | None = None, limit: int = 500):
     WebSocket tails live, exposed here so a client that opens the
     Coordinator mid-pass (or after one finished) can fetch scrollback
     instead of only seeing events emitted after it connects."""
-    if not config.TOOL_EVENTS_FILE.exists():
-        return []
-    lines = config.TOOL_EVENTS_FILE.read_text(encoding="utf-8").splitlines()
-    records = []
-    for line in lines:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            rec = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if run_id and rec.get("run_id") != run_id:
-            continue
-        records.append(rec)
-    return records[-max(limit, 0):]
+    predicate = (lambda rec: rec.get("run_id") == run_id) if run_id else None
+    return tail_jsonl(config.TOOL_EVENTS_FILE, limit=max(limit, 0), predicate=predicate)
+
+
+class HypothesisGenerateRequest(BaseModel):
+    target: str | None = None
+    agent: str | None = None
+
+
+@router.get("/hypotheses")
+def get_hypotheses(target: str | None = None):
+    """Return the current grounded context packet, stored hypotheses, and installed local CLIs."""
+    store = hypotheses_mod.load_hypotheses_store()
+    packet = hypotheses_mod.build_hypothesis_context_packet(target=target)
+    return {
+        "context_packet": packet,
+        "hypotheses": store["hypotheses"],
+        "generated_at": store["generated_at"],
+        "agent": store["agent"],
+        "elapsed_s": store["elapsed_s"],
+        "installed_agents": agent_bridge.detect_installed_agents(),
+    }
+
+
+@router.post("/hypotheses/generate")
+def generate_hypotheses(body: HypothesisGenerateRequest | None = None):
+    """Invoke the local CLI agent bridge against the compact Evidence Graph context packet."""
+    req = body or HypothesisGenerateRequest()
+    result = hypotheses_mod.generate_hypotheses(target=req.target, agent=req.agent)
+    if not result["ok"]:
+        raise HTTPException(status_code=502, detail=result["error"] or "Hypothesis generation failed.")
+    return {
+        "ok": True,
+        "agent": result["agent"],
+        "elapsed_s": result["elapsed_s"],
+        "generated_at": result["generated_at"],
+        "warnings": result["warnings"],
+        "context_packet": result["context_packet"],
+        "hypotheses": result["hypotheses"],
+    }
+
+
+def _validate_hypothesis_target_fail_closed(target: str) -> None:
+    """Enforce fail-closed scope validation before dispatching any hypothesis probe."""
+    is_network = target.startswith(("http://", "https://")) or not Path(target).expanduser().exists()
+    if is_network:
+        allowed, reason = scope_mod.validate_target(target, scope_path=config.SCOPE_FILE)
+        if not allowed:
+            raise HTTPException(status_code=403, detail=f"SCOPE BLOCKED: {reason}")
+        return
+
+    resolved = Path(target).expanduser().resolve()
+    root = config.ROOT.resolve()
+    try:
+        resolved.relative_to(root)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=403,
+            detail=f"SCOPE BLOCKED: local path '{target}' is outside repository root.",
+        ) from exc
+
+
+@router.post("/hypotheses/{hypothesis_id}/run")
+def run_hypothesis(hypothesis_id: str):
+    """Scope-check a stored hypothesis fail-closed and dispatch it into the Coordinator."""
+    if not _HYP_ID_RE.match(hypothesis_id):
+        raise HTTPException(status_code=400, detail=f"Invalid hypothesis id: {hypothesis_id!r}")
+
+    hyp = hypotheses_mod.find_hypothesis(hypothesis_id)
+    if hyp is None:
+        raise HTTPException(status_code=404, detail=f"Hypothesis not found: {hypothesis_id}")
+
+    spec = hyp.get("probe_spec") or {}
+    item_id = str(spec.get("item_id") or "").strip()
+    target = str(spec.get("target") or "").strip()
+    if not item_id or not target:
+        raise HTTPException(status_code=422, detail="Hypothesis probe_spec is missing item_id or target.")
+
+    if arsenal_registry.get_arsenal_item(item_id) is None:
+        raise HTTPException(status_code=422, detail=f"Arsenal item not found: {item_id}")
+
+    _validate_hypothesis_target_fail_closed(target)
+
+    dispatched_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    hypotheses_mod.update_hypothesis_status(
+        hypothesis_id,
+        status="running",
+        dispatched_at=dispatched_at,
+    )
+
+    args = ["probe", "once", "--target", target, "--item", item_id]
+    try:
+        outcome = run_cli_killable(args, tolerate_nonzero=True)
+    except CliKilled:
+        outcome = {"ok": False, "killed": True, "error": "Pass stopped via kill switch."}
+    except CliError as exc:
+        hypotheses_mod.update_hypothesis_status(
+            hypothesis_id,
+            status="failed",
+            last_run={
+                "ok": False,
+                "killed": False,
+                "error": str(exc),
+                "tool_events_run_id": None,
+                "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            },
+        )
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    _append_probe_run(target, item_id, outcome)
+    final_status = "completed" if outcome.get("ok") else ("killed" if outcome.get("killed") else "failed")
+    hypotheses_mod.update_hypothesis_status(
+        hypothesis_id,
+        status=final_status,
+        last_run={
+            "ok": bool(outcome.get("ok")),
+            "killed": bool(outcome.get("killed")),
+            "error": outcome.get("error"),
+            "tool_events_run_id": outcome.get("tool_events_run_id"),
+            "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        },
+    )
+    return {
+        "ok": bool(outcome.get("ok")),
+        "hypothesis_id": hypothesis_id,
+        "item_id": item_id,
+        "target": target,
+        "outcome": outcome,
+    }
 
 
 @router.get("/probe/status")

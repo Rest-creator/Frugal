@@ -100,6 +100,20 @@ INCIDENTS_MD_FILE = REPORTS_DIR / "incidents.md"
 # log lines), appended in real time so a web UI can tail it while the pass is
 # still running rather than waiting for the pass to finish.
 TOOL_EVENTS_FILE = REPORTS_DIR / "tool_events.jsonl"
+PROBE_RUNS_FILE = REPORTS_DIR / "probe_runs.jsonl"
+HYPOTHESES_FILE = REPORTS_DIR / "hypotheses.json"
+
+# Size-based rotation limits for high-volume JSONL event logs
+TOOL_EVENTS_MAX_BYTES = max(
+    64 * 1024,
+    int(os.environ.get("FRUGAL_TOOL_EVENTS_MAX_BYTES", str(5 * 1024 * 1024))),
+)
+TOOL_EVENTS_BACKUP_COUNT = max(1, int(os.environ.get("FRUGAL_TOOL_EVENTS_BACKUP_COUNT", "3")))
+PROBE_RUNS_MAX_BYTES = max(
+    64 * 1024,
+    int(os.environ.get("FRUGAL_PROBE_RUNS_MAX_BYTES", str(2 * 1024 * 1024))),
+)
+PROBE_RUNS_BACKUP_COUNT = max(1, int(os.environ.get("FRUGAL_PROBE_RUNS_BACKUP_COUNT", "3")))
 
 # Continuous domain-scoped agent-ready Markdown reports
 REPORT_DIR = Path(os.environ.get("FRUGAL_REPORT_DIR", str(REPORTS_DIR)))

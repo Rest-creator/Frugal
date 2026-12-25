@@ -22,7 +22,7 @@ export function EvidenceView({
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [arsenal, setArsenal] = useState<ArsenalItem[]>([]);
   const [graph, setGraph] = useState<EvidenceGraph | null>(null);
-  const [tick, setTick] = useState(0);
+  const [nowMs, setNowMs] = useState(0);
 
   const load = () => {
     api.getIncidents({ status: "open" }).then((d) => setIncidents(d as Incident[])).catch(() => {});
@@ -44,22 +44,25 @@ export function EvidenceView({
   // pulse actually clears instead of sticking until the next WS message.
   useEffect(() => {
     if (facts.length === 0) return;
-    const id = setInterval(() => setTick((t) => t + 1), 1000);
-    return () => clearInterval(id);
+    const t0 = setTimeout(() => setNowMs(Date.now()), 0);
+    const id = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => {
+      clearTimeout(t0);
+      clearInterval(id);
+    };
   }, [facts.length]);
 
   const activeNodeIds = useMemo(() => {
-    const now = Date.now();
+    const refNow = nowMs > 0 ? nowMs : Math.max(...facts.map((f) => f.ts * 1000), 0);
     const ids = new Set<string>();
     for (const f of facts) {
-      if (now - f.ts * 1000 < ACTIVE_WINDOW_MS) {
+      if (refNow - f.ts * 1000 < ACTIVE_WINDOW_MS) {
         if (f.tool_id) ids.add(f.tool_id);
         if (f.parent_item_id) ids.add(f.parent_item_id);
       }
     }
     return ids;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [facts, tick]);
+  }, [facts, nowMs]);
 
   const byTarget = useMemo(() => {
     const groups = new Map<string, Incident[]>();

@@ -66,3 +66,10 @@ exclude = [
 "arsenal" = ["default/**/*"]
 "benchmarks" = ["protected/**/*", "adaptive/**/*"]
 "*" = ["scope.example.json"]
+
+[tool.pytest.ini_options]
+addopts = "-m 'not docker and not live'"
+markers = [
+    "docker: tests that spawn real Docker sandbox containers",
+    "live: tests requiring live network or external services",
+]

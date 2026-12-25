@@ -12,11 +12,15 @@ function timeAgo(ts: number) {
 }
 
 export function CockpitView({
+  passActive,
+  externalError,
   onPassActiveChange,
   lastEvent,
   liveToolEvents,
   onClearToolEvents,
 }: {
+  passActive?: boolean;
+  externalError?: string | null;
   onPassActiveChange: (active: boolean) => void;
   lastEvent: WsEvent | null;
   liveToolEvents: ToolEvent[];
@@ -86,11 +90,13 @@ export function CockpitView({
             onChange={(e) => setTarget(e.target.value)}
             placeholder="https://target (defaults to scope.json)"
           />
-          <Button variant="primary" onClick={runPass} disabled={running}>
-            {running ? "Running…" : "Run pass"}
+          <Button variant="primary" onClick={runPass} disabled={running || passActive}>
+            {running || passActive ? "Running…" : "Run pass"}
           </Button>
         </div>
-        {error ? <p className="text-critical text-[12px] mt-2">{error}</p> : null}
+        {error || externalError ? (
+          <p className="text-critical text-[12px] mt-2">{error || externalError}</p>
+        ) : null}
         {status?.circuit_reason ? (
           <KeyValue label="Circuit reason" value={status.circuit_reason} />
         ) : null}

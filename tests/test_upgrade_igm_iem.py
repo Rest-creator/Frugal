@@ -7,6 +7,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -99,6 +101,7 @@ class TestUpgradeIGMAndIEM(unittest.TestCase):
             self.assertFalse(gates3[0]["pass"])
             self.assertIn("max_rps", gates3[0]["evidence_ref"])
 
+    @pytest.mark.docker
     def test_probe_script_passes_all_4_sandbox_gates_inside_container(self):
         with tempfile.TemporaryDirectory() as tmp:
             t = Path(tmp)

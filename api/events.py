@@ -21,21 +21,54 @@ POLL_SECONDS = 1.0
 
 
 class _TailState:
+    """Rotation- and truncation-safe binary JSONL tailer.
+
+    Tracks both byte offset and file inode so when `append_jsonl_rotated`
+    rotates the file out from under the WebSocket (new inode, smaller size),
+    streaming seamlessly resets to byte 0 of the new file instead of stalling
+    past EOF or dropping events.
+    """
+
     def __init__(self, path: Path):
         self.path = path
-        self.offset = path.stat().st_size if path.exists() else 0
+        if path.exists():
+            st = path.stat()
+            self.inode: int | None = st.st_ino
+            self.offset: int = st.st_size
+        else:
+            self.inode = None
+            self.offset = 0
 
     def read_new_lines(self) -> list[str]:
         if not self.path.exists():
             return []
-        size = self.path.stat().st_size
-        if size <= self.offset:
+        try:
+            st = self.path.stat()
+        except OSError:
             return []
-        with self.path.open("r", encoding="utf-8") as fh:
-            fh.seek(self.offset)
-            new_text = fh.read()
-        self.offset = size
-        return [ln.strip() for ln in new_text.splitlines() if ln.strip()]
+
+        if self.inode is None or st.st_ino != self.inode or st.st_size < self.offset:
+            self.inode = st.st_ino
+            self.offset = 0
+
+        if st.st_size == self.offset:
+            return []
+
+        try:
+            with self.path.open("rb") as fh:
+                fh.seek(self.offset)
+                chunk = fh.read()
+        except OSError:
+            return []
+
+        last_nl = chunk.rfind(b"\n")
+        if last_nl == -1:
+            return []
+
+        complete = chunk[: last_nl + 1]
+        self.offset += len(complete)
+        text = complete.decode("utf-8", errors="replace")
+        return [ln.strip() for ln in text.splitlines() if ln.strip()]
 
 
 @router.websocket("/api/events")

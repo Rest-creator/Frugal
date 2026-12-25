@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { StatusPill } from "./components/ui";
 import { RunBar } from "./components/RunBar";
-import { api, getApiKey, setApiKey } from "./lib/api";
+import { api, ApiError, getApiKey, setApiKey } from "./lib/api";
 import { useEvents } from "./lib/useEvents";
-import type { Incident, ToolEvent, UpgradeRequest, WsEvent } from "./lib/types";
+import type { HypothesesResponse, Hypothesis, HypothesisRunResponse, Incident, ToolEvent, WsEvent } from "./lib/types";
 import { ScopeView } from "./views/ScopeView";
 import { CockpitView } from "./views/CockpitView";
 import { EvidenceView } from "./views/EvidenceView";
@@ -77,6 +77,8 @@ export default function App() {
   const [tab, setTab] = useState<TabId>("cockpit");
   const [lastIncident, setLastIncident] = useState<WsEvent | null>(null);
   const [passActive, setPassActive] = useState(false);
+  const [passStartedAt, setPassStartedAt] = useState<number | null>(null);
+  const [externalPassError, setExternalPassError] = useState<string | null>(null);
   const [runBarRefresh, setRunBarRefresh] = useState(0);
   const [toolEvents, setToolEvents] = useState<ToolEvent[]>([]);
   const [badgeCounts, setBadgeCounts] = useState<BadgeCounts>({ evidence: 0, hypotheses: 0, report: 0 });
@@ -92,16 +94,39 @@ export default function App() {
     if (!hasKey) return;
     Promise.all([
       api.getIncidents({ status: "open" }).catch(() => [] as Incident[]),
-      api.listUpgrades().catch(() => [] as UpgradeRequest[]),
-    ]).then(([open, upgrades]) => {
+      api.getHypotheses().catch(() => null as HypothesesResponse | null),
+    ]).then(([open, hypRes]) => {
       const openIncidents = open as Incident[];
+      const hypData = hypRes as HypothesesResponse | null;
       setBadgeCounts({
         evidence: openIncidents.length,
-        hypotheses: (upgrades as UpgradeRequest[]).length,
+        hypotheses: hypData ? hypData.hypotheses.length : 0,
         report: openIncidents.filter((i) => i.last_verified_at).length,
       });
     });
   }, [hasKey, runBarRefresh, lastIncident]);
+
+  async function handleDispatchHypothesis(hyp: Hypothesis) {
+    setToolEvents([]);
+    setExternalPassError(null);
+    setPassActive(true);
+    setPassStartedAt(Date.now());
+    setTab("cockpit");
+    try {
+      const res = (await api.runHypothesis(hyp.id)) as HypothesisRunResponse;
+      if (res.outcome?.killed) {
+        setExternalPassError("Pass stopped via kill switch.");
+      } else if (!res.ok && res.outcome?.error) {
+        setExternalPassError(res.outcome.error);
+      }
+    } catch (e) {
+      setExternalPassError(e instanceof ApiError ? e.message : "Failed to dispatch hypothesis.");
+    } finally {
+      setPassActive(false);
+      setPassStartedAt(null);
+      setRunBarRefresh((n) => n + 1);
+    }
+  }
 
   if (!hasKey) {
     return <KeyGate onReady={() => setHasKey(true)} />;
@@ -205,7 +230,9 @@ export default function App() {
         </nav>
       )}
 
-      {mode === "scout" ? <RunBar passActive={passActive} refreshKey={runBarRefresh} /> : null}
+      {mode === "scout" ? (
+        <RunBar passActive={passActive} passStartedAt={passStartedAt} refreshKey={runBarRefresh} />
+      ) : null}
 
       <main className="flex-1 px-5 py-5 max-w-[1100px] w-full mx-auto">
         {mode === "scout" ? (
@@ -213,8 +240,12 @@ export default function App() {
             {tab === "scope" ? <ScopeView /> : null}
             {tab === "cockpit" ? (
               <CockpitView
+                passActive={passActive}
+                externalError={externalPassError}
                 onPassActiveChange={(active) => {
                   setPassActive(active);
+                  setPassStartedAt(active ? Date.now() : null);
+                  if (active) setExternalPassError(null);
                   if (!active) setRunBarRefresh((n) => n + 1);
                 }}
                 lastEvent={lastIncident}
@@ -225,7 +256,13 @@ export default function App() {
             {tab === "evidence" ? (
               <EvidenceView lastEvent={lastIncident} liveToolEvents={toolEvents} />
             ) : null}
-            {tab === "hypotheses" ? <HypothesesView /> : null}
+            {tab === "hypotheses" ? (
+              <HypothesesView
+                passActive={passActive}
+                onDispatch={handleDispatchHypothesis}
+                onHypothesesChanged={() => setRunBarRefresh((n) => n + 1)}
+              />
+            ) : null}
             {tab === "incidents" ? <IncidentsView lastEvent={lastIncident} /> : null}
           </>
         ) : (

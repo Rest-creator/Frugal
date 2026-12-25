@@ -8,7 +8,9 @@ export function useEvents(onEvent: (ev: WsEvent) => void, enabled: boolean) {
   const [status, setStatus] = useState<EventStreamStatus>("connecting");
   const [lastEventAt, setLastEventAt] = useState<number | null>(null);
   const handlerRef = useRef(onEvent);
-  handlerRef.current = onEvent;
+  useEffect(() => {
+    handlerRef.current = onEvent;
+  }, [onEvent]);
   const everConnected = useRef(false);
 
   useEffect(() => {

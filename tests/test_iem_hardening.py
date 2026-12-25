@@ -7,6 +7,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "iem"))
 sys.path.insert(0, str(ROOT / "deploy_actor"))
@@ -19,6 +21,7 @@ CAND001_TOOL = ROOT / "candidates" / "CAND-001-distributed-ssh-bruteforce" / "de
 PROBE_SPRAY = ROOT / "prober" / "probes" / "PROBE-003-password-spray.json"
 
 
+@pytest.mark.docker
 class TestIEMHardening(unittest.TestCase):
     def test_always_alert_detector_rejected_by_benign_protected_benchmark(self):
         with tempfile.TemporaryDirectory() as tmp:

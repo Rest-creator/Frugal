@@ -7,6 +7,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "orchestrator"))
 
@@ -59,6 +61,7 @@ print(json.dumps(meta, indent=2))
     script_path.write_text(code)
 
 
+@pytest.mark.docker
 class TestOrchestratorFeedbackLoop(unittest.TestCase):
     def test_rejection_feeds_back_to_igm_then_holds_at_human_approval(self):
         with tempfile.TemporaryDirectory() as tmp:

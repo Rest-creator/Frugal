@@ -217,3 +217,82 @@ export type WsEvent =
   | { type: "incident"; data: Incident }
   | { type: "probe_run"; data: ProbeRunRecord }
   | { type: "tool_event"; data: ToolEvent };
+
+export interface HypothesisProbeSpec {
+  item_id: string;
+  target: string;
+  args: Record<string, string | number | boolean>;
+}
+
+export interface HypothesisRunSummary {
+  ok: boolean;
+  killed?: boolean;
+  error?: string | null;
+  tool_events_run_id?: string | null;
+  finished_at?: string | null;
+}
+
+export type HypothesisStatus = "proposed" | "running" | "completed" | "failed" | "killed";
+
+export interface Hypothesis {
+  id: string;
+  title: string;
+  rationale: string;
+  evidence_refs: string[];
+  probe_spec: HypothesisProbeSpec;
+  status: HypothesisStatus;
+  created_at: string;
+  dispatched_at: string | null;
+  last_run: HypothesisRunSummary | null;
+}
+
+export interface HypothesisContextPacket {
+  target: string | null;
+  run_id: string | null;
+  scope_summary: {
+    allowlisted_hosts: string[];
+    allowlisted_urls: string[];
+    max_rps?: number;
+    max_concurrency?: number;
+    max_duration_s?: number;
+  };
+  open_incidents: Record<string, unknown>[];
+  discovered_surfaces: string[];
+  recent_facts: Record<string, unknown>[];
+  open_friction_signals: {
+    request_id: string;
+    arsenal_item_id: string;
+    friction_type: string;
+    evidence_summary: string;
+  }[];
+  available_arsenal: {
+    id: string;
+    kind: string;
+    target_types: string[];
+    description: string;
+  }[];
+}
+
+export interface HypothesesResponse {
+  context_packet: HypothesisContextPacket;
+  hypotheses: Hypothesis[];
+  generated_at: string | null;
+  agent: string | null;
+  elapsed_s: number | null;
+  installed_agents: { name: string; path: string }[];
+  warnings?: string[];
+}
+
+export interface HypothesisRunResponse {
+  ok: boolean;
+  hypothesis_id: string;
+  item_id: string;
+  target: string;
+  outcome: {
+    ok: boolean;
+    killed?: boolean;
+    error?: string | null;
+    tool_events_run_id?: string | null;
+    [key: string]: unknown;
+  };
+}

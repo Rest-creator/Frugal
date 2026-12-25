@@ -415,7 +415,10 @@ def test_textual_app_findings_first_scan_false_pos_toggle_and_verify(tmp_path: P
             await pilot.pause(0.1)
             # Press 's' -> runs verified scan with soft-404 baseline
             await pilot.press("s")
-            await pilot.pause(0.45)
+            for _ in range(20):
+                if len(app.engine.incidents) == 2 and len(app.engine.false_positives) == 4:
+                    break
+                await pilot.pause(0.1)
 
             assert len(app.engine.incidents) == 2
             assert {i["vuln_class"] for i in app.engine.incidents} == {"missing_csp", "missing_hsts"}
@@ -441,7 +444,12 @@ def test_textual_app_findings_first_scan_false_pos_toggle_and_verify(tmp_path: P
             app._selected_incident = app.engine.incidents[hsts_idx]
             patched["hsts"] = True
             await pilot.press("v")
-            await pilot.pause(0.45)
+            for _ in range(20):
+                refreshed = incident_ledger.query_incidents(ledger_path=ctx.ledger_path)
+                by_rule = {i["vuln_class"]: i["status"] for i in refreshed}
+                if by_rule.get("missing_hsts") == "mitigated":
+                    break
+                await pilot.pause(0.1)
 
             refreshed = incident_ledger.query_incidents(ledger_path=ctx.ledger_path)
             by_rule = {i["vuln_class"]: i["status"] for i in refreshed}

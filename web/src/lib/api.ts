@@ -68,6 +68,16 @@ export const api = {
   evidenceGraph: (target?: string) =>
     request(`/scout/evidence/graph${target ? `?target=${encodeURIComponent(target)}` : ""}`),
 
+  getHypotheses: (target?: string) =>
+    request(`/scout/hypotheses${target ? `?target=${encodeURIComponent(target)}` : ""}`),
+  generateHypotheses: (body?: { target?: string; agent?: string }) =>
+    request("/scout/hypotheses/generate", {
+      method: "POST",
+      body: JSON.stringify(body ?? {}),
+    }),
+  runHypothesis: (hypothesisId: string) =>
+    request(`/scout/hypotheses/${encodeURIComponent(hypothesisId)}/run`, { method: "POST" }),
+
   verifyIncident: (incidentId: string) =>
     request(`/scout/verify/${encodeURIComponent(incidentId)}`, { method: "POST" }),
   verifyAll: (target?: string) => {

@@ -20,3 +20,8 @@ __pycache__/
 *.egg-info/
 build/
 dist/
+candidates/CAND-LLM-*/
+candidates/CAND-UPG-*/
+candidates/FINDING-PROBE-*.md
+candidates/UPGRADE_REQUEST-*.json
+lab/openvas/

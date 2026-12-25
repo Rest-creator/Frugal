@@ -10,22 +10,27 @@ from pathlib import Path
 
 import config
 import frugal_tui as tui
+from reporter.jsonl_log import append_jsonl_rotated
 
 from .common import ROOT, section_header
 
 
 def _make_tool_event_emitters(run_id: str, events_path: Path = config.TOOL_EVENTS_FILE):
     """Build `on_event`/`on_telemetry` callbacks that append each line to
-    `events_path` as it happens, so a web UI tailing the file sees per-tool
-    progress live, during the pass, rather than only the final aggregate
-    outcome once the whole pass has finished."""
+    `events_path` as it happens (with size-based rotation), so a web UI
+    tailing the file sees per-tool progress live, during the pass, rather
+    than only the final aggregate outcome once the whole pass has finished."""
     events_path.parent.mkdir(parents=True, exist_ok=True)
 
     def _append(record: dict) -> None:
         record = {"run_id": run_id, "ts": time.time(), **record}
         try:
-            with events_path.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(record) + "\n")
+            append_jsonl_rotated(
+                events_path,
+                record,
+                max_bytes=config.TOOL_EVENTS_MAX_BYTES,
+                backup_count=config.TOOL_EVENTS_BACKUP_COUNT,
+            )
         except OSError:
             pass
 
