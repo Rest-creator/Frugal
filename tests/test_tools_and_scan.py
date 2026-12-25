@@ -34,6 +34,11 @@ class TestFirstWaveTools(unittest.TestCase):
                 "trivy",
                 "semgrep",
                 "nuclei",
+                "katana",
+                "ffuf",
+                "testssl",
+                "naabu",
+                "zap",
             ],
         )
         for t in registry.list_tools():

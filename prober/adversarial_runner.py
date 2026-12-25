@@ -168,6 +168,21 @@ def _parse_alert_lines(stdout: str, tool_id: str, target: str, angle: dict) -> l
     return findings
 
 
+def _parse_surface_lines(stdout: str, tool_id: str) -> list[dict]:
+    """Extract `SURFACE: <url>` discovery lines emitted by crawler/fuzzer wrappers."""
+    surfaces: list[dict] = []
+    seen: set[str] = set()
+    for line in stdout.splitlines():
+        if "SURFACE:" not in line:
+            continue
+        url = line.split("SURFACE:", 1)[1].strip()
+        if not url or url in seen or not url.startswith(("http://", "https://")):
+            continue
+        seen.add(url)
+        surfaces.append({"type": "surface", "url": url, "tool_id": tool_id})
+    return surfaces
+
+
 def _default_probe_executor(
     item: dict, target: str, angle: dict, *, scope_policy: dict | None, scope_path: Path,
     on_line: Callable[[str, str], None] | None = None,
@@ -247,6 +262,21 @@ def _default_profile_executor(
             if sev:
                 cmd.extend(["--severity", ",".join(str(s) for s in sev)])
             proc_timeout = max_dur + 8
+        elif tid in ("katana", "ffuf", "naabu", "testssl", "zap"):
+            req_to = int(angle.get("timeout_s") or 5)
+            default_dur = 60 if tid == "zap" else (45 if tid == "testssl" else 25)
+            max_dur = min(timeout_s, int(angle.get("max_duration_s") or default_dur))
+            rl = max(1, int(round(float(angle.get("max_rps") or 2.0))))
+            conc = max(1, int(angle.get("concurrency") or 2))
+            cmd.extend([
+                "--rate-limit", str(rl),
+                "--concurrency", str(conc),
+                "--timeout", str(req_to),
+                "--max-duration", str(max_dur),
+            ])
+            if tid == "katana" and angle.get("depth") is not None:
+                cmd.extend(["--depth", str(int(angle["depth"]))])
+            proc_timeout = max_dur + 12
         else:
             proc_timeout = timeout_s
 
@@ -257,6 +287,7 @@ def _default_profile_executor(
             partial_out = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
             partial_err = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
             partial_findings = _parse_alert_lines(partial_out, tid, target, angle)
+            events.extend(_parse_surface_lines(partial_out, tid))
             events.extend({"type": "finding", **f} for f in partial_findings)
             stderr_tail = " ".join(partial_err.strip().splitlines()[-1:])[:180]
             msg = f"{tid} TIMEOUT after {proc_timeout}s ({len(partial_findings)} partial finding(s))"
@@ -271,7 +302,8 @@ def _default_profile_executor(
             events.append({"type": "friction", "friction_type": "inconclusive_signal", "evidence_summary": f"{tid}: {exc}", "suggested_upgrade_kind": "tool_profile"})
             continue
 
-        # Always capture any ALERT lines emitted even if exit code was 124 (timeout) or non-zero
+        # Always capture any ALERT / SURFACE lines emitted even if exit code was 124 (timeout) or non-zero
+        events.extend(_parse_surface_lines(proc.stdout, tid))
         parsed_findings = _parse_alert_lines(proc.stdout, tid, target, angle)
         events.extend({"type": "finding", **f} for f in parsed_findings)
 

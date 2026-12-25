@@ -1,0 +1,15 @@
+{
+  "id": "web-naabu-ports",
+  "kind": "profile",
+  "version": "1.0.0",
+  "tool_id": "naabu",
+  "target_types": ["url"],
+  "description": "TCP connect scan of top 100 ports to spot exposed non-HTTP admin, database, or staging services.",
+  "angle": {
+    "name": "top-100-ports",
+    "concurrency": 2,
+    "max_rps": 2.0,
+    "timeout_s": 5,
+    "max_duration_s": 25
+  }
+}

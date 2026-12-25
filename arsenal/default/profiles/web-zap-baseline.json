@@ -1,0 +1,15 @@
+{
+  "id": "web-zap-baseline",
+  "kind": "profile",
+  "version": "1.0.0",
+  "tool_id": "zap",
+  "target_types": ["url"],
+  "description": "OWASP ZAP baseline spider + passive security audit (cookies, CSP, headers, info leaks).",
+  "angle": {
+    "name": "zap-baseline",
+    "concurrency": 1,
+    "max_rps": 1.0,
+    "timeout_s": 8,
+    "max_duration_s": 60
+  }
+}

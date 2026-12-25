@@ -51,9 +51,10 @@ class TestArsenalRegistry(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             live_dir = Path(tmp) / "live"
             chains = registry.list_arsenal(kind="chain", default_dir=config.ARSENAL_DEFAULT_DIR, live_dir=live_dir)
-            self.assertEqual(len(chains), 1)
-            self.assertEqual(chains[0]["id"], "web-recon-to-header-audit")
-            self.assertEqual(registry.validate_chain_schema(chains[0]["data"]), [])
+            chain_ids = [c["id"] for c in chains]
+            self.assertEqual(chain_ids, ["web-katana-to-nuclei", "web-recon-to-header-audit"])
+            for chain in chains:
+                self.assertEqual(registry.validate_chain_schema(chain["data"]), [])
 
             # Invalid chain schema should return errors
             errs = registry.validate_chain_schema({"id": "bad", "kind": "profile", "steps": []})

@@ -22,12 +22,7 @@ from .cli_bridge import CliError, CliKilled, kill_active_pass, run_cli, run_cli_
 
 router = APIRouter(prefix="/api/scout", tags=["scout"])
 
-DOCKER_TOOL_IMAGES: dict[str, str] = {
-    "gitleaks": "zricethezav/gitleaks:latest",
-    "trivy": "aquasec/trivy:latest",
-    "semgrep": "semgrep/semgrep:latest",
-    "nuclei": "projectdiscovery/nuclei:latest",
-}
+DOCKER_TOOL_IMAGES: dict[str, str] = tools_registry.DOCKER_TOOL_IMAGES
 _TOOLS_CACHE_TTL_S = 10.0
 _tools_cache: dict[str, object] = {"ts": 0.0, "payload": None}
 

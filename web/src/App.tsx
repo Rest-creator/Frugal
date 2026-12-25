@@ -367,6 +367,7 @@ export default function App() {
                 passActive={passActive}
                 huntStatus={huntStatus}
                 scopeRefreshKey={runBarRefresh}
+                totalTools={toolsCatalog?.tools.length ?? 0}
                 arsenalItems={toolsCatalog?.arsenal ?? []}
                 externalError={externalPassError}
                 onPassActiveChange={(active) => {

@@ -1,0 +1,19 @@
+{
+  "id": "web-nuclei-exposures-and-cves",
+  "kind": "profile",
+  "version": "1.0.0",
+  "tool_id": "nuclei",
+  "target_types": ["url"],
+  "description": "Deep non-destructive Nuclei sweep for exposures, admin panels, leaked tokens, CVEs, and default logins.",
+  "angle": {
+    "name": "exposures-and-cves",
+    "tags": ["exposures", "panels", "tokens", "cves", "default-logins", "misconfig"],
+    "severity": ["low", "medium", "high", "critical"],
+    "jitter_ms": [200, 600],
+    "concurrency": 2,
+    "max_rps": 2.0,
+    "retries": 1,
+    "timeout_s": 5,
+    "max_duration_s": 35
+  }
+}

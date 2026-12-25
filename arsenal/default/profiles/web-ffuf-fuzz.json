@@ -1,0 +1,15 @@
+{
+  "id": "web-ffuf-fuzz",
+  "kind": "profile",
+  "version": "1.0.0",
+  "tool_id": "ffuf",
+  "target_types": ["url"],
+  "description": "High-signal endpoint and config fuzzing with automatic soft-404 calibration.",
+  "angle": {
+    "name": "calibrated-fuzz",
+    "concurrency": 2,
+    "max_rps": 2.0,
+    "timeout_s": 5,
+    "max_duration_s": 25
+  }
+}

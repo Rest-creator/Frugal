@@ -1,0 +1,15 @@
+{
+  "id": "web-testssl-audit",
+  "kind": "profile",
+  "version": "1.0.0",
+  "tool_id": "testssl",
+  "target_types": ["url"],
+  "description": "Full TLS cipher suite, protocol, certificate, and crypto vulnerability audit via testssl.sh.",
+  "angle": {
+    "name": "tls-deep-audit",
+    "concurrency": 1,
+    "max_rps": 1.0,
+    "timeout_s": 8,
+    "max_duration_s": 45
+  }
+}

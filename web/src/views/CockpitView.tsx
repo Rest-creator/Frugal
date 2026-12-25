@@ -52,6 +52,7 @@ export function CockpitView({
   passActive,
   huntStatus,
   scopeRefreshKey,
+  totalTools,
   arsenalItems,
   externalError,
   onPassActiveChange,
@@ -67,6 +68,7 @@ export function CockpitView({
   passActive?: boolean;
   huntStatus: HuntStatus | null;
   scopeRefreshKey: number;
+  totalTools: number;
   arsenalItems: ArsenalToolItem[];
   externalError?: string | null;
   onPassActiveChange: (active: boolean) => void;
@@ -102,6 +104,20 @@ export function CockpitView({
     : isAllSelected
       ? ""
       : effectiveSelection;
+
+  // Match arsenal modules to the current target kind so codebase-only profiles
+  // (e.g. repo-secret-and-sast-sweep) never fire against live https:// URLs.
+  const targetKind: "url" | "path" =
+    isCustomSelected &&
+    singleTarget &&
+    !singleTarget.startsWith("http://") &&
+    !singleTarget.startsWith("https://")
+      ? "path"
+      : "url";
+  const matchingArsenal = useMemo(
+    () => arsenalItems.filter((item) => item.target_types.includes(targetKind)),
+    [arsenalItems, targetKind],
+  );
 
   const hunts = useMemo(() => huntStatus?.hunts ?? [], [huntStatus]);
   const activeHunts = useMemo(() => hunts.filter((h) => h.active), [hunts]);
@@ -263,8 +279,8 @@ export function CockpitView({
             className="rounded-sm border border-line-strong bg-bg px-2.5 py-1.5 text-[12px] font-mono text-ink focus:border-signal-dim"
             aria-label="Arsenal selection"
           >
-            <option value="">Auto-rotate all matching arsenal</option>
-            {arsenalItems.map((item) => (
+            <option value="">Auto-rotate all matching arsenal ({matchingArsenal.length})</option>
+            {matchingArsenal.map((item) => (
               <option key={item.id} value={item.id}>
                 {item.id} ({item.kind})
               </option>
@@ -397,21 +413,21 @@ export function CockpitView({
       </Panel>
 
       <Panel
-        title={`Arsenal rotation & quick-fire · ${arsenalItems.length}`}
+        title={`Arsenal rotation & quick-fire · ${matchingArsenal.length} (${targetKind})`}
         action={
           <button
             onClick={onOpenTools}
             className="text-[11.5px] font-mono text-signal hover:underline"
           >
-            View all 8 tools &amp; arsenal →
+            View all {totalTools || "—"} tools &amp; arsenal →
           </button>
         }
       >
-        {arsenalItems.length === 0 ? (
-          <EmptyState>No arsenal items loaded.</EmptyState>
+        {matchingArsenal.length === 0 ? (
+          <EmptyState>No arsenal items match target type “{targetKind}”.</EmptyState>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
-            {arsenalItems.map((item) => {
+            {matchingArsenal.map((item) => {
               const isLast = status?.last_item_id === item.id;
               return (
                 <div

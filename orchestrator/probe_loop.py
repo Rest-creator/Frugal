@@ -553,20 +553,32 @@ def run_probe_pass(
             return {"ok": False, "circuit_open": False, "state": state, "error": f"No active arsenal items match target type '{tkind}'."}
         if executor is None:
             from sandbox import runner as sandbox_runner
+            from tools import registry as tools_registry
 
-            docker_images = {
-                "gitleaks": "zricethezav/gitleaks:latest",
-                "trivy": "aquasec/trivy:latest",
-                "semgrep": "semgrep/semgrep:latest",
-                "nuclei": "projectdiscovery/nuclei:latest",
+            all_items_by_id = {
+                i["id"]: i
+                for i in arsenal_registry.list_arsenal(default_dir=default_dir, live_dir=live_dir)
             }
-            ready_items = []
-            for cand in applicable:
-                tid = str((cand.get("data") or {}).get("tool_id") or "")
-                img = docker_images.get(tid)
-                if img and not sandbox_runner.image_available(img)[0]:
-                    continue
-                ready_items.append(cand)
+            docker_images = tools_registry.DOCKER_TOOL_IMAGES
+
+            def _item_missing_image(cand: dict) -> bool:
+                data = cand.get("data") or {}
+                tids: list[str] = []
+                if data.get("tool_id"):
+                    tids.append(str(data["tool_id"]))
+                if cand.get("kind") == "chain":
+                    for step in data.get("steps") or []:
+                        sub = all_items_by_id.get(step.get("item_id", ""))
+                        sub_tid = (sub.get("data") or {}).get("tool_id") if sub else None
+                        if sub_tid:
+                            tids.append(str(sub_tid))
+                for tid in tids:
+                    img = docker_images.get(tid)
+                    if img and not sandbox_runner.image_available(img)[0]:
+                        return True
+                return False
+
+            ready_items = [cand for cand in applicable if not _item_missing_image(cand)]
             if ready_items:
                 applicable = ready_items
         selected = applicable[state["rotation_index"] % len(applicable)]

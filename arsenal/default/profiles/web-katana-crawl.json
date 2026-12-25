@@ -1,0 +1,16 @@
+{
+  "id": "web-katana-crawl",
+  "kind": "profile",
+  "version": "1.0.0",
+  "tool_id": "katana",
+  "target_types": ["url"],
+  "description": "Crawls live SPAs and parses JavaScript bundles to uncover real API routes and hidden endpoints.",
+  "angle": {
+    "name": "spa-js-crawl",
+    "depth": 2,
+    "concurrency": 2,
+    "max_rps": 2.0,
+    "timeout_s": 5,
+    "max_duration_s": 25
+  }
+}

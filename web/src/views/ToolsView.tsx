@@ -213,13 +213,18 @@ export function ToolsView({
                     ) : null}
                   </div>
                 </div>
-                <Button
-                  variant="primary"
-                  disabled={passActive}
-                  onClick={() => onFireArsenal(item.id)}
-                >
-                  {passActive ? "Active…" : "Fire in Coordinator"}
-                </Button>
+                {(() => {
+                  const isPathOnly = !item.target_types.includes("url") && item.target_types.includes("path");
+                  return (
+                    <Button
+                      variant="primary"
+                      disabled={passActive || isPathOnly}
+                      onClick={() => onFireArsenal(item.id)}
+                    >
+                      {isPathOnly ? "Codebase path only" : passActive ? "Active…" : "Fire in Coordinator"}
+                    </Button>
+                  );
+                })()}
               </div>
             ))}
           </div>

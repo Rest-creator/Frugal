@@ -54,7 +54,7 @@ def test_list_tools_returns_all_eight_tools_and_docker_readiness() -> None:
 
     assert payload["docker"]["available"] is True
     tools = payload["tools"]
-    assert len(tools) == 8
+    assert len(tools) == 13
     by_id = {t["id"]: t for t in tools}
 
     # Native tools are always ready
@@ -66,7 +66,12 @@ def test_list_tools_returns_all_eight_tools_and_docker_readiness() -> None:
     assert by_id["trivy"]["available"] is True
     assert by_id["nuclei"]["available"] is False
     assert by_id["nuclei"]["pull_cmd"] == "docker pull projectdiscovery/nuclei:latest"
-    assert len(payload["arsenal"]) >= 4
+    assert "web-nuclei-exposures-and-cves" in by_id["nuclei"]["linked_arsenal_ids"]
+    for new_tid in ("katana", "ffuf", "testssl", "naabu", "zap"):
+        assert new_tid in by_id
+        assert by_id[new_tid]["runtime"] == "docker"
+        assert by_id[new_tid]["linked_arsenal_ids"]
+    assert len(payload["arsenal"]) >= 12
 
 
 def test_hunt_controller_fails_closed_on_out_of_scope_target(tmp_path: Path) -> None:

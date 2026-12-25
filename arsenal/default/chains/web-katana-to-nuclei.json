@@ -1,0 +1,26 @@
+{
+  "id": "web-katana-to-nuclei",
+  "kind": "chain",
+  "version": "1.0.0",
+  "target_types": ["url"],
+  "description": "Crawls JS bundles & endpoints with Katana, then fires deep Nuclei exposure/CVE templates against discovered surfaces.",
+  "angle": {
+    "name": "crawl-then-nuclei",
+    "max_discovered_urls": 5
+  },
+  "steps": [
+    {
+      "step_id": "crawl-endpoints",
+      "item_id": "web-katana-crawl",
+      "kind": "profile",
+      "input_source": "target",
+      "emits": "surfaces"
+    },
+    {
+      "step_id": "scan-discovered-surfaces",
+      "item_id": "web-nuclei-exposures-and-cves",
+      "kind": "profile",
+      "input_source": "previous_surfaces_or_target"
+    }
+  ]
+}
