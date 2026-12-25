@@ -187,3 +187,11 @@ export function AlertIcon({ className = "w-4 h-4" }: IconProps) {
     </svg>
   );
 }
+
+export function BarChartIcon({ className = "w-4 h-4" }: IconProps) {
+  return (
+    <svg {...baseProps} className={className}>
+      <path d="M5 19v-8M12 19V5M19 19v-5M3 19h18" />
+    </svg>
+  );
+}

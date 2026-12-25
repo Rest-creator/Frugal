@@ -3,6 +3,7 @@ import { api, ApiError } from "../lib/api";
 import type {
   ArsenalToolItem,
   HuntStatus,
+  Incident,
   ProbeRunRecord,
   ProbeStatus,
   ScopePolicy,
@@ -96,6 +97,7 @@ export function CockpitView({
   const [status, setStatus] = useState<ProbeStatus | null>(null);
   const [scope, setScope] = useState<ScopePolicy | null>(null);
   const [runs, setRuns] = useState<ProbeRunRecord[]>([]);
+  const [incidents, setIncidents] = useState<Incident[]>([]);
   const [selection, setSelection] = useState<string>("");
   const [customTarget, setCustomTarget] = useState("");
   const [selectedItem, setSelectedItem] = useState<string>("");
@@ -142,6 +144,7 @@ export function CockpitView({
   const refresh = () => {
     api.probeStatus().then((s) => setStatus(s as ProbeStatus)).catch(() => {});
     api.probeRuns(30).then((r) => setRuns((r as ProbeRunRecord[]).slice().reverse())).catch(() => {});
+    api.getIncidents({ status: "open" }).then((d) => setIncidents(d as Incident[])).catch(() => {});
   };
 
   useEffect(refresh, []);
@@ -149,7 +152,7 @@ export function CockpitView({
     api.getTarget().then((s) => setScope(s as ScopePolicy)).catch(() => {});
   }, [scopeRefreshKey]);
   useEffect(() => {
-    if (lastEvent?.type === "probe_run") refresh();
+    if (lastEvent?.type === "probe_run" || lastEvent?.type === "incident") refresh();
   }, [lastEvent]);
 
   useEffect(() => {
@@ -468,6 +471,9 @@ export function CockpitView({
             ? `${authorizedTargets.length} authorized systems`
             : singleTarget || huntStatus?.target || status?.last_target
         }
+        incidents={incidents}
+        arsenalItems={arsenalItems}
+        selectedTarget={isAllSelected ? null : singleTarget || null}
       />
 
       <Panel
