@@ -65,6 +65,9 @@ class TargetSetRequest(BaseModel):
     allow_host: list[str] | None = None
     allow_cidr: list[str] | None = None
     allow_url: list[str] | None = None
+    add_host: list[str] | None = None
+    add_cidr: list[str] | None = None
+    add_url: list[str] | None = None
     max_rps: float | None = None
     max_concurrency: int | None = None
     max_duration: int | None = None
@@ -85,6 +88,12 @@ def set_target(body: TargetSetRequest):
         args += ["--allow-cidr", cidr]
     for url in body.allow_url or []:
         args += ["--allow-url", url]
+    for host in body.add_host or []:
+        args += ["--add-host", host]
+    for cidr in body.add_cidr or []:
+        args += ["--add-cidr", cidr]
+    for url in body.add_url or []:
+        args += ["--add-url", url]
     if body.max_rps is not None:
         args += ["--max-rps", str(body.max_rps)]
     if body.max_concurrency is not None:
@@ -93,13 +102,14 @@ def set_target(body: TargetSetRequest):
         args += ["--max-duration", str(body.max_duration)]
     if body.clear:
         args.append("--clear")
-    _call(args)
-    return _call(["target", "show"])
+    return _call(args)
 
 
 @router.get("/target/verify/{target}")
 def verify_target(target: str):
-    return _call(["target", "verify", target])
+    # `target verify` exits 1 when the target is blocked, which is a normal
+    # JSON outcome (not a call failure).
+    return _call(["target", "verify", target], tolerate_nonzero=True)
 
 
 @router.get("/arsenal")

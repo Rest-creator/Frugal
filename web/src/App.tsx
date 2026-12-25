@@ -347,7 +347,9 @@ export default function App() {
       <main className="flex-1 px-5 py-5 max-w-[1100px] w-full mx-auto">
         {mode === "scout" ? (
           <>
-            {tab === "scope" ? <ScopeView /> : null}
+            {tab === "scope" ? (
+              <ScopeView onScopeUpdated={() => setRunBarRefresh((n) => n + 1)} />
+            ) : null}
             {tab === "tools" ? (
               <ToolsView
                 catalog={toolsCatalog}

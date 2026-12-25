@@ -152,6 +152,63 @@ class TestCLITargetAndIncidents(unittest.TestCase):
             self.assertTrue(md_out.exists())
             self.assertIn("Permissive CORS", md_out.read_text())
 
+    def test_target_set_json_flag_and_api_json_contract_guardrail(self):
+        import importlib
+        from unittest.mock import patch
+
+        from api import scout as api_scout
+
+        cli_main = importlib.import_module("cli.main")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            scope_file = Path(tmp) / "scope.json"
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(CLI),
+                    "target",
+                    "set",
+                    "--allow-host",
+                    "student.hbca.tech",
+                    "--scope-file",
+                    str(scope_file),
+                    "--json",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            payload = json.loads(proc.stdout)
+            self.assertIn("student.hbca.tech", payload["allowlisted_hosts"])
+
+        # api_scout.verify_target must tolerate exit code 1 (blocked) and return JSON
+        with patch.object(api_scout, "_call", return_value={"target": "evil.example", "allowed": False}) as mock_call:
+            res = api_scout.verify_target("evil.example")
+            self.assertFalse(res["allowed"])
+            mock_call.assert_called_once_with(["target", "verify", "evil.example"], tolerate_nonzero=True)
+
+        # Guardrail: every CLI subcommand invoked by api/ with json_output=True must accept --json
+        parser = cli_main.build_parser()
+        json_cli_invocations = [
+            ["target", "show", "--json"],
+            ["target", "set", "--allow-host", "example.com", "--json"],
+            ["target", "verify", "example.com", "--json"],
+            ["arsenal", "list", "--json"],
+            ["arsenal", "show", "web-baseline-headers", "--json"],
+            ["incidents", "--json"],
+            ["scan", "https://example.com", "--json"],
+            ["verify", "INC-001", "--json"],
+            ["verify", "--all", "--json"],
+            ["report", "example.com", "--json"],
+            ["probe", "once", "--json"],
+            ["probe", "status", "--json"],
+            ["upgrades", "--json"],
+            ["igm", "eval", "--json"],
+        ]
+        for argv in json_cli_invocations:
+            ns = parser.parse_args(argv)
+            self.assertTrue(getattr(ns, "json", False), f"{argv} did not set args.json=True")
+
 
 if __name__ == "__main__":
     unittest.main()

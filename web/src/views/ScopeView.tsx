@@ -3,7 +3,7 @@ import { api, ApiError } from "../lib/api";
 import type { ScopePolicy } from "../lib/types";
 import { Button, EmptyState, KeyValue, Panel, TextInput } from "../components/ui";
 
-export function ScopeView() {
+export function ScopeView({ onScopeUpdated }: { onScopeUpdated?: () => void } = {}) {
   const [scope, setScope] = useState<ScopePolicy | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [addHost, setAddHost] = useState("");
@@ -12,7 +12,10 @@ export function ScopeView() {
   const load = () => {
     api
       .getTarget()
-      .then((s) => setScope(s as ScopePolicy))
+      .then((s) => {
+        setError(null);
+        setScope(s as ScopePolicy);
+      })
       .catch((e) => setError(e instanceof ApiError ? e.message : "Could not load scope."));
   };
 
@@ -21,11 +24,13 @@ export function ScopeView() {
   async function addAllowedHost() {
     if (!addHost.trim()) return;
     setSaving(true);
+    setError(null);
     try {
       const hosts = [...(scope?.allowlisted_hosts ?? []), addHost.trim()];
-      await api.setTarget({ allow_host: hosts });
+      const updated = (await api.setTarget({ allow_host: hosts })) as ScopePolicy;
+      setScope(updated);
       setAddHost("");
-      load();
+      onScopeUpdated?.();
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "Could not update scope.");
     } finally {
@@ -36,7 +41,11 @@ export function ScopeView() {
   return (
     <div className="grid grid-cols-2 gap-4">
       <Panel title="Fail-closed allowlist">
-        {error ? <EmptyState>{error}</EmptyState> : null}
+        {error ? (
+          <div className="mb-3 rounded-sm border border-critical-dim/60 bg-critical/5 px-3 py-2 text-[12px] font-mono text-critical break-words">
+            {error}
+          </div>
+        ) : null}
         {!scope && !error ? <EmptyState>Loading scope…</EmptyState> : null}
         {scope ? (
           <div>

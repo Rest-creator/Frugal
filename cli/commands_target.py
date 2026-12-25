@@ -101,6 +101,9 @@ def cmd_target_set(args: argparse.Namespace) -> int:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
+    if getattr(args, "json", False):
+        return cmd_target_show(argparse.Namespace(scope_file=str(saved), json=True))
+
     print(f"Scope updated: {saved}")
     return cmd_target_show(argparse.Namespace(scope_file=str(saved), json=False))
 

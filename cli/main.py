@@ -232,6 +232,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_tgt_set.add_argument("--max-duration", type=int, default=None, help="Max probe duration in seconds.")
     p_tgt_set.add_argument("--clear", action="store_true", help="Reset allowlists to empty before applying flags.")
     p_tgt_set.add_argument("--scope-file", default=None, help="Override path to scope.json.")
+    p_tgt_set.add_argument("--json", action="store_true", help="Output raw JSON.")
     p_tgt_set.set_defaults(func=cmd_target_set)
 
     p_tgt_ver = tgt_sub.add_parser("verify", help="Check whether a host, IP, or URL is allowed by scope.json.")
