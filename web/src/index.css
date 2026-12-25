@@ -1,31 +1,46 @@
 @import "tailwindcss";
 
 @theme {
-  /* Console surfaces — blue-leaning near-black, never flat #111. */
-  --color-bg: #0a0d12;
-  --color-surface: #121720;
-  --color-surface-raised: #161d28;
-  --color-line: #232b38;
-  --color-line-strong: #2f3b4c;
+  /* Pure neutral near-black surfaces — Linear / Mercury precision */
+  --color-bg: #09090b;
+  --color-surface: #111113;
+  --color-surface-raised: #18181b;
+  --color-surface-hover: #202024;
+  --color-line: rgba(255, 255, 255, 0.08);
+  --color-line-strong: rgba(255, 255, 255, 0.14);
 
-  /* Text */
-  --color-ink: #d9e1ea;
-  --color-ink-dim: #7c8898;
-  --color-ink-faint: #4b5564;
+  /* Neutral ink hierarchy */
+  --color-ink: #f5f5f7;
+  --color-ink-dim: rgba(255, 255, 255, 0.56);
+  --color-ink-faint: rgba(255, 255, 255, 0.34);
 
-  /* Status colors — each tied to one meaning only, never decorative. */
-  --color-signal: #e8a33d; /* active / running / in-flight */
-  --color-signal-dim: #8a6530;
-  --color-verify: #4fb0a8; /* confirmed / evidence */
-  --color-verify-dim: #2d615d;
-  --color-critical: #e2574c; /* circuit-open / breach / critical severity */
-  --color-critical-dim: #7a332c;
-  --color-caution: #d9b64f; /* medium severity */
-  --color-muted: #5b6878; /* info / low severity, mitigated */
+  /* Single primary brand accent — used sparingly for active states & hero CTAs */
+  --color-signal: #e8a33d;
+  --color-signal-dim: rgba(232, 163, 61, 0.34);
 
-  --font-display: "Space Grotesk", ui-sans-serif, system-ui, sans-serif;
-  --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", monospace;
+  /* Restrained semantic status colors */
+  --color-verify: #34d399;
+  --color-verify-dim: rgba(52, 211, 153, 0.28);
+  --color-critical: #f87171;
+  --color-critical-dim: rgba(248, 113, 113, 0.3);
+  --color-caution: #fbbf24;
+  --color-muted: rgba(255, 255, 255, 0.32);
+
+  /* Max 2 typefaces — Geist + Geist Mono */
+  --font-display: "Geist", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-sans: "Geist", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, "SFMono-Regular", monospace;
+}
+
+@keyframes damien-enter {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 @layer base {
@@ -39,7 +54,16 @@
     color: var(--color-ink);
     font-family: var(--font-sans);
     font-size: 14px;
+    letter-spacing: -0.01em;
+    line-height: 1.55;
     -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display);
+    letter-spacing: -0.025em;
   }
   ::selection {
     background: var(--color-signal-dim);
@@ -47,11 +71,14 @@
   }
   * {
     scrollbar-width: thin;
-    scrollbar-color: var(--color-line-strong) transparent;
+    scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
   }
   :focus-visible {
-    outline: 2px solid var(--color-signal);
+    outline: 2px solid rgba(255, 255, 255, 0.36);
     outline-offset: 2px;
+  }
+  .view-enter {
+    animation: damien-enter 0.36s cubic-bezier(0.25, 0.1, 0.25, 1) both;
   }
   @media (prefers-reduced-motion: reduce) {
     *,

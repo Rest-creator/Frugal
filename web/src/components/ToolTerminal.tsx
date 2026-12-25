@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { ToolEvent } from "../lib/types";
+import { TerminalIcon } from "./Icons";
 import { Panel, StatusPill } from "./ui";
 
 type LaneStatus = "running" | "completed" | "error" | "timeout" | "queued";
@@ -108,45 +109,69 @@ export function ToolCoordinator({ events, target }: { events: ToolEvent[]; targe
     : "all tools";
 
   return (
-    <div className="flex flex-col gap-3">
-      <Panel title="Active arsenal & coordinator">
+    <div className="flex flex-col gap-6">
+      <Panel
+        title="Active tool lanes"
+        subtitle={lanes.size > 0 ? "Select a lane to filter terminal output" : undefined}
+        action={
+          activeLane ? (
+            <button
+              onClick={() => setFilterKey(null)}
+              className="text-[11.5px] font-mono text-ink-dim hover:text-ink transition-colors"
+            >
+              Show all lanes
+            </button>
+          ) : null
+        }
+      >
         {lanes.size === 0 ? (
-          <p className="text-ink-faint text-[11.5px]">No tool activity yet — run a pass below.</p>
+          <p className="text-ink-dim text-[13px] py-2">
+            No tool activity in this session yet — launch a hunt or run a pass below.
+          </p>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
             {[...lanes.values()].map((lane) => {
               const live =
                 lane.status === "running" && lane.startTs && nowMs > 0
                   ? Math.max(0, nowMs / 1000 - lane.startTs)
                   : null;
               const duration = live != null ? live * 1000 : lane.elapsedMs;
+              const selected = filterKey === lane.key;
               return (
                 <button
                   key={lane.key}
-                  onClick={() => setFilterKey(lane.key === filterKey ? null : lane.key)}
-                  className={`text-left border rounded-sm p-3 bg-surface-raised transition-colors ${
-                    filterKey === lane.key ? "border-ink-dim" : "border-line-strong hover:border-line"
+                  onClick={() => setFilterKey(selected ? null : lane.key)}
+                  className={`text-left border rounded-xl p-4 transition-all duration-150 ${
+                    selected
+                      ? "bg-surface-hover border-white/25 shadow-sm"
+                      : "bg-surface-raised border-line hover:border-line-strong hover:bg-surface-hover"
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2 mb-1">
-                    <span className="font-mono text-[12.5px] text-ink truncate">{lane.id}</span>
-                    <StatusPill tone={laneTone(lane.status)}>{lane.status}</StatusPill>
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <span className="font-mono text-[12px] text-ink truncate font-medium">
+                      {lane.id}
+                    </span>
+                    <StatusPill tone={laneTone(lane.status)} dot={lane.status === "running"}>
+                      {lane.status}
+                    </StatusPill>
                   </div>
                   {multiTarget && lane.target ? (
-                    <div className="font-mono text-[10.5px] text-signal truncate mb-1">
+                    <div className="font-mono text-[11px] text-signal truncate mb-2">
                       {shortHost(lane.target)}
                     </div>
                   ) : null}
-                  <div className="flex justify-between text-[11px] text-ink-dim py-0.5">
+                  <div className="flex justify-between text-[11.5px] text-ink-dim py-0.5">
                     <span>Duration</span>
-                    <span className="font-mono text-ink">{duration != null ? formatDuration(duration) : "—:—"}</span>
+                    <span className="font-mono text-ink tabular-nums">
+                      {duration != null ? formatDuration(duration) : "—:—"}
+                    </span>
                   </div>
-                  <div className="flex justify-between text-[11px] text-ink-dim py-0.5">
+                  <div className="flex justify-between text-[11.5px] text-ink-dim py-0.5">
                     <span>Facts emitted</span>
-                    <span className="font-mono text-ink">{lane.facts}</span>
+                    <span className="font-mono text-ink tabular-nums">{lane.facts}</span>
                   </div>
                   {lane.status === "running" ? (
-                    <div className="mt-2 h-[3px] rounded-full bg-line overflow-hidden">
+                    <div className="mt-3 h-[2px] rounded-full bg-line overflow-hidden">
                       <div className="h-full w-1/3 bg-signal animate-[pulse_1.2s_ease-in-out_infinite] rounded-full" />
                     </div>
                   ) : null}
@@ -159,26 +184,41 @@ export function ToolCoordinator({ events, target }: { events: ToolEvent[]; targe
 
       <Panel
         title={
-          <span className="flex items-center gap-2">
-            <span className="w-1.5 h-1.5 rounded-full bg-signal animate-pulse" />
-            Live terminal stream — {streamLabel}
+          <span className="inline-flex items-center gap-2">
+            <TerminalIcon className="w-4 h-4 text-ink-dim" />
+            <span>Live terminal</span>
+            <span className="font-mono text-[12px] font-normal text-ink-dim">
+              {streamLabel}
+            </span>
+            {anyRunning ? (
+              <span className="w-1.5 h-1.5 rounded-full bg-signal animate-pulse" />
+            ) : null}
           </span>
         }
-        action={<span className="text-ink-faint text-[11px] font-mono">{logLines.length} lines</span>}
+        action={
+          <span className="text-ink-faint text-[11.5px] font-mono tabular-nums">
+            {logLines.length} line{logLines.length === 1 ? "" : "s"}
+          </span>
+        }
+        bodyClassName="p-4 sm:p-5"
       >
-        <div className="text-ink-faint text-[11px] font-mono mb-2">
-          stdout/stderr · {streamLabel} @ {target ?? "no target"}
+        <div className="flex items-center justify-between text-ink-faint text-[11px] font-mono mb-2.5 px-1">
+          <span className="truncate">
+            stdout / stderr · {streamLabel} @ {target ?? "no target"}
+          </span>
         </div>
         <div
           ref={scrollRef}
-          className="bg-bg border border-line rounded-sm p-3 h-[220px] overflow-y-auto font-mono text-[11.5px] leading-relaxed"
+          className="bg-bg border border-line rounded-xl p-4 h-[240px] overflow-y-auto font-mono text-[12px] leading-[1.65]"
         >
           {logLines.length === 0 ? (
-            <p className="text-ink-faint">No output yet.</p>
+            <p className="text-ink-faint">Awaiting tool output…</p>
           ) : (
             logLines.map((ev, i) => (
-              <div key={i}>
-                <span className="text-ink-faint">{new Date(ev.ts * 1000).toLocaleTimeString()}</span>{" "}
+              <div key={i} className="whitespace-pre-wrap break-words">
+                <span className="text-ink-faint tabular-nums">
+                  {new Date(ev.ts * 1000).toLocaleTimeString()}
+                </span>{" "}
                 {ev.kind === "tool_stdout" ? (
                   <span className="text-ink-faint">[{ev.tool_id}]</span>
                 ) : null}{" "}

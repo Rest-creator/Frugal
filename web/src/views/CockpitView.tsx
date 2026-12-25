@@ -10,14 +10,26 @@ import type {
   ToolEvent,
   WsEvent,
 } from "../lib/types";
-import { Button, EmptyState, KeyValue, Panel, StatusPill, TextInput } from "../components/ui";
+import { AlertIcon, ArrowUpRightIcon } from "../components/Icons";
+import {
+  Button,
+  EmptyState,
+  KeyValue,
+  MetricCard,
+  PageHeader,
+  Panel,
+  SelectInput,
+  StatusPill,
+  TextInput,
+} from "../components/ui";
 import { ToolCoordinator } from "../components/ToolTerminal";
 
 const ALL_VALUE = "__all__";
 const CUSTOM_VALUE = "__custom__";
 
-function timeAgo(ts: number) {
-  const s = Math.max(0, Math.round(Date.now() / 1000 - ts));
+function timeAgo(ts: number, nowMs: number) {
+  if (nowMs <= 0) return "recent";
+  const s = Math.max(0, Math.round(nowMs / 1000 - ts));
   if (s < 60) return `${s}s ago`;
   if (s < 3600) return `${Math.round(s / 60)}m ago`;
   return `${Math.round(s / 3600)}h ago`;
@@ -110,8 +122,6 @@ export function CockpitView({
       ? ""
       : effectiveSelection;
 
-  // Match arsenal modules to the current target kind so codebase-only profiles
-  // (e.g. repo-secret-and-sast-sweep) never fire against live https:// URLs.
   const targetKind: "url" | "path" =
     !isAllSelected &&
     singleTarget &&
@@ -143,9 +153,9 @@ export function CockpitView({
   }, [lastEvent]);
 
   useEffect(() => {
-    if (!anyHunting) return;
     const t0 = setTimeout(() => setNowMs(Date.now()), 0);
-    const id = setInterval(() => setNowMs(Date.now()), 1000);
+    const period = anyHunting ? 1000 : 15000;
+    const id = setInterval(() => setNowMs(Date.now()), period);
     return () => {
       clearTimeout(t0);
       clearInterval(id);
@@ -201,68 +211,73 @@ export function CockpitView({
   }
 
   return (
-    <div className="flex flex-col gap-4">
-      <ToolCoordinator
-        events={liveToolEvents}
-        target={
-          isAllSelected
-            ? `${authorizedTargets.length} authorized systems`
-            : singleTarget || huntStatus?.target || status?.last_target
+    <div className="flex flex-col gap-6">
+      <PageHeader
+        kicker="Stage 01 · Offensive Coordinator"
+        title="Coordinator"
+        description="Dispatch continuous white-hat hunts across authorized web hosts and codebases, monitor live tool lanes, and inspect every emitted line."
+        action={
+          <StatusPill tone={anyHunting ? "signal" : huntStatus?.state === "paused" ? "critical" : "muted"} dot>
+            {anyHunting
+              ? `hunting · ${activeHunts.length} system${activeHunts.length === 1 ? "" : "s"}`
+              : huntStatus?.state ?? "idle"}
+          </StatusPill>
         }
       />
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <Panel>
-          <div className="text-ink-dim text-[11.5px] mb-1">Active hunts</div>
-          <div className="font-mono text-xl text-ink">
-            {activeHunts.length}{" "}
-            <span className="text-[12px] text-ink-faint">/ {authorizedTargets.length || 1}</span>
-          </div>
-        </Panel>
-        <Panel>
-          <div className="text-ink-dim text-[11.5px] mb-1">Passes run</div>
-          <div className="font-mono text-xl text-ink">{status?.pass_count ?? "—"}</div>
-        </Panel>
-        <Panel>
-          <div className="text-ink-dim text-[11.5px] mb-1">Circuit breaker</div>
-          <div className="flex items-center gap-2">
-            <StatusPill tone={status?.circuit_open ? "critical" : "verify"}>
-              {status?.circuit_open ? "open" : "closed"}
-            </StatusPill>
-            {status?.circuit_open ? (
+        <MetricCard
+          label="Active hunts"
+          value={
+            <>
+              {activeHunts.length}
+              <span className="text-[14px] font-normal text-ink-faint ml-1.5">
+                / {authorizedTargets.length + authorizedPaths.length || 1}
+              </span>
+            </>
+          }
+          accent={activeHunts.length > 0 ? "signal" : undefined}
+        />
+        <MetricCard label="Passes run" value={status?.pass_count ?? "—"} />
+        <MetricCard
+          label="Circuit breaker"
+          value={status?.circuit_open ? "Open" : "Nominal"}
+          accent={status?.circuit_open ? "critical" : "verify"}
+          subtext={
+            status?.circuit_open ? (
               <button
                 onClick={() => onResetBreaker()}
-                className="font-mono text-[11px] text-signal hover:underline"
+                className="text-signal hover:underline"
               >
-                reset
+                Reset breaker →
               </button>
-            ) : null}
-          </div>
-        </Panel>
-        <Panel>
-          <div className="text-ink-dim text-[11.5px] mb-1">Last pass</div>
-          <div className="font-mono text-[12.5px] text-ink">{status?.last_pass_at ?? "—"}</div>
-        </Panel>
+            ) : (
+              "Fail-closed guard active"
+            )
+          }
+        />
+        <MetricCard
+          label="Last pass"
+          value={
+            <span className="font-mono text-[14px] font-normal text-ink">
+              {status?.last_pass_at ?? "—"}
+            </span>
+          }
+        />
       </div>
 
       <Panel
-        title="Offensive mission control · continuous white-hat hunt"
-        action={
-          <StatusPill tone={anyHunting ? "signal" : huntStatus?.state === "paused" ? "critical" : "muted"}>
-            {anyHunting
-              ? `active · ${activeHunts.length} system${activeHunts.length === 1 ? "" : "s"}`
-              : huntStatus?.state ?? "idle"}
-          </StatusPill>
-        }
+        title="Offensive mission control"
+        subtitle="Select an authorized target and rotate matching arsenal profiles automatically"
       >
-        <div className="grid grid-cols-1 md:grid-cols-[1fr_240px_110px] gap-2 mb-2">
-          <select
+        <div className="grid grid-cols-1 md:grid-cols-[1fr_240px_130px] gap-3 mb-3">
+          <SelectInput
             value={effectiveSelection}
             onChange={(e) => {
               setSelection(e.target.value);
               setSelectedItem("");
             }}
-            className="rounded-sm border border-line-strong bg-bg px-2.5 py-1.5 text-[12px] font-mono text-ink focus:border-signal-dim"
+            className="w-full"
             aria-label="Authorized target"
           >
             {authorizedTargets.length > 1 ? (
@@ -298,35 +313,35 @@ export function CockpitView({
               </optgroup>
             ) : null}
             <option value={CUSTOM_VALUE}>Custom URL / path…</option>
-          </select>
-          <select
+          </SelectInput>
+          <SelectInput
             value={selectedItem}
             onChange={(e) => setSelectedItem(e.target.value)}
-            className="rounded-sm border border-line-strong bg-bg px-2.5 py-1.5 text-[12px] font-mono text-ink focus:border-signal-dim"
+            className="w-full"
             aria-label="Arsenal selection"
           >
-            <option value="">Auto-rotate all matching arsenal ({matchingArsenal.length})</option>
+            <option value="">Auto-rotate all ({matchingArsenal.length})</option>
             {matchingArsenal.map((item) => (
               <option key={item.id} value={item.id}>
                 {item.id} ({item.kind})
               </option>
             ))}
-          </select>
-          <select
+          </SelectInput>
+          <SelectInput
             value={intervalS}
             onChange={(e) => setIntervalS(Number(e.target.value))}
-            className="rounded-sm border border-line-strong bg-bg px-2.5 py-1.5 text-[12px] font-mono text-ink focus:border-signal-dim"
+            className="w-full"
             aria-label="Hunt interval"
           >
             <option value={5}>every 5s</option>
             <option value={15}>every 15s</option>
             <option value={30}>every 30s</option>
             <option value={60}>every 60s</option>
-          </select>
+          </SelectInput>
         </div>
 
         {isCustomSelected ? (
-          <div className="mb-2">
+          <div className="mb-3">
             <TextInput
               value={customTarget}
               onChange={(e) => setCustomTarget(e.target.value)}
@@ -335,9 +350,9 @@ export function CockpitView({
           </div>
         ) : null}
 
-        <div className="flex flex-wrap items-center gap-2 mt-2">
+        <div className="flex flex-wrap items-center gap-2.5 pt-1">
           <Button
-            variant="primary"
+            variant="accent"
             onClick={startHunt}
             disabled={huntBusy || selectedIsHunting || (isCustomSelected && !customTarget.trim())}
           >
@@ -350,6 +365,7 @@ export function CockpitView({
                   : "Start continuous hunt"}
           </Button>
           <Button
+            variant="default"
             onClick={runPass}
             disabled={running || passActive || huntBusy || isAllSelected || selectedIsHunting}
           >
@@ -363,7 +379,7 @@ export function CockpitView({
         </div>
 
         {hunts.length > 0 ? (
-          <div className="mt-4 border border-line rounded-sm divide-y divide-line/60 bg-bg/50">
+          <div className="mt-5 border border-line rounded-xl divide-y divide-line bg-bg/60 overflow-hidden">
             {hunts.map((rec) => {
               const cdS =
                 rec.next_pass_at && nowMs > 0
@@ -380,17 +396,19 @@ export function CockpitView({
               return (
                 <div
                   key={rec.target ?? "default"}
-                  className="px-3 py-2 flex flex-wrap items-center gap-2.5 text-[12px]"
+                  className="px-4 py-3 flex flex-wrap items-center gap-3 text-[12.5px]"
                 >
-                  <StatusPill tone={huntTone(rec)}>{statusText}</StatusPill>
-                  <span className="font-mono text-ink truncate min-w-[180px] flex-1">
+                  <StatusPill tone={huntTone(rec)} dot={rec.active}>
+                    {statusText}
+                  </StatusPill>
+                  <span className="font-mono text-ink truncate min-w-[160px] flex-1">
                     {rec.target}
                   </span>
-                  <span className="font-mono text-[11px] text-ink-dim">
+                  <span className="font-mono text-[11.5px] text-ink-dim tabular-nums">
                     {rec.passes_completed} pass{rec.passes_completed === 1 ? "" : "es"}
                   </span>
                   {rec.last_item_id ? (
-                    <span className="font-mono text-[11px] text-signal truncate max-w-[180px]">
+                    <span className="font-mono text-[11.5px] text-signal truncate max-w-[180px]">
                       {rec.last_item_id}
                     </span>
                   ) : null}
@@ -398,20 +416,22 @@ export function CockpitView({
                     <span className="font-mono text-[11px] text-ink-faint">{rec.last_angle}</span>
                   ) : null}
                   {rec.circuit_open || rec.state === "paused" ? (
-                    <button
+                    <Button
+                      size="sm"
+                      variant="default"
                       onClick={() => onResetBreaker(rec.target ?? undefined)}
-                      className="font-mono text-[11px] px-2 py-0.5 rounded-sm border border-signal-dim text-signal hover:bg-signal/10"
                     >
                       Reset breaker
-                    </button>
+                    </Button>
                   ) : null}
                   {rec.active ? (
-                    <button
+                    <Button
+                      size="sm"
+                      variant="danger"
                       onClick={() => onStopHunt(rec.target ?? undefined)}
-                      className="font-mono text-[11px] px-2 py-0.5 rounded-sm border border-critical-dim text-critical hover:bg-critical/10"
                     >
                       Stop
-                    </button>
+                    </Button>
                   ) : null}
                 </div>
               );
@@ -420,66 +440,85 @@ export function CockpitView({
         ) : null}
 
         {status?.circuit_open ? (
-          <div className="mt-3 border border-critical-dim/60 bg-critical/5 rounded-sm px-3 py-2 flex items-center justify-between gap-3">
-            <span className="font-mono text-[11.5px] text-critical">
-              Circuit breaker OPEN: {status.circuit_reason ?? "target health threshold exceeded"}
+          <div className="mt-4 rounded-xl border border-critical-dim bg-critical/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <span className="inline-flex items-center gap-2 font-mono text-[12px] text-critical">
+              <AlertIcon className="w-4 h-4 shrink-0" />
+              Circuit breaker open: {status.circuit_reason ?? "target health threshold exceeded"}
             </span>
-            <Button variant="primary" onClick={() => onResetBreaker()}>
-              Reset circuit breaker
+            <Button size="sm" variant="default" onClick={() => onResetBreaker()}>
+              Reset breaker
             </Button>
           </div>
         ) : null}
 
         {error || externalError ? (
-          <p className="text-critical text-[12px] mt-2 font-mono">{error || externalError}</p>
+          <p className="text-critical text-[12.5px] mt-3 font-mono">{error || externalError}</p>
         ) : null}
         {status?.circuit_reason && !status?.circuit_open ? (
-          <KeyValue label="Circuit reason" value={status.circuit_reason} />
+          <div className="mt-3">
+            <KeyValue label="Circuit reason" value={status.circuit_reason} />
+          </div>
         ) : null}
       </Panel>
 
+      <ToolCoordinator
+        events={liveToolEvents}
+        target={
+          isAllSelected
+            ? `${authorizedTargets.length} authorized systems`
+            : singleTarget || huntStatus?.target || status?.last_target
+        }
+      />
+
       <Panel
-        title={`Arsenal rotation & quick-fire · ${matchingArsenal.length} (${targetKind})`}
+        title={`Arsenal quick-fire · ${matchingArsenal.length}`}
+        subtitle={`Profiles matching target type: ${targetKind}`}
         action={
           <button
             onClick={onOpenTools}
-            className="text-[11.5px] font-mono text-signal hover:underline"
+            className="inline-flex items-center gap-1 text-[12px] font-medium text-ink-dim hover:text-ink transition-colors"
           >
-            View all {totalTools || "—"} tools &amp; arsenal →
+            All {totalTools || "—"} tools
+            <ArrowUpRightIcon className="w-3.5 h-3.5" />
           </button>
         }
       >
         {matchingArsenal.length === 0 ? (
           <EmptyState>No arsenal items match target type “{targetKind}”.</EmptyState>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
             {matchingArsenal.map((item) => {
               const isLast = status?.last_item_id === item.id;
               return (
                 <div
                   key={item.id}
-                  className={`border rounded-sm p-3 bg-surface-raised flex flex-col gap-1.5 ${
-                    isLast ? "border-signal-dim" : "border-line"
+                  className={`border rounded-xl p-4 bg-surface-raised flex flex-col gap-2.5 transition-colors hover:bg-surface-hover ${
+                    isLast ? "border-signal-dim" : "border-line hover:border-line-strong"
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-[12px] text-ink truncate">{item.id}</span>
+                    <span className="font-mono text-[12px] font-medium text-ink truncate">
+                      {item.id}
+                    </span>
                     <StatusPill tone={isLast ? "signal" : "muted"}>
                       {isLast ? "last run" : item.kind}
                     </StatusPill>
                   </div>
-                  <p className="text-[11.5px] text-ink-dim line-clamp-2 flex-1">{item.description}</p>
-                  <div className="flex items-center justify-between gap-2 pt-1">
-                    <span className="font-mono text-[10.5px] text-ink-faint truncate">
+                  <p className="text-[12.5px] text-ink-dim line-clamp-2 flex-1 leading-relaxed">
+                    {item.description}
+                  </p>
+                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-line">
+                    <span className="font-mono text-[11px] text-ink-faint truncate">
                       {item.target_types.join(", ")}
                     </span>
-                    <button
+                    <Button
+                      size="sm"
+                      variant="default"
                       disabled={running || passActive || isAllSelected || selectedIsHunting}
                       onClick={() => onFireArsenalItem(item.id, singleTarget || undefined)}
-                      className="font-mono text-[11px] px-2 py-0.5 rounded-sm border border-signal-dim text-signal hover:bg-signal/10 disabled:opacity-40 disabled:cursor-not-allowed"
                     >
                       Fire
-                    </button>
+                    </Button>
                   </div>
                 </div>
               );
@@ -488,27 +527,30 @@ export function CockpitView({
         )}
       </Panel>
 
-      <Panel title="Pass history">
+      <Panel title="Pass history" bodyClassName="px-6 py-2">
         {runs.length === 0 ? (
           <EmptyState>No probe passes recorded yet. Run one above.</EmptyState>
         ) : (
-          <ul className="flex flex-col divide-y divide-line/60">
+          <ul className="flex flex-col divide-y divide-line">
             {runs.map((r, i) => {
               const itemLabel = r.actual_item || r.item || r.outcome?.result?.item_id || null;
               const angleLabel = r.angle || r.outcome?.angle?.angle_name || null;
               return (
-                <li key={i} className="flex items-center gap-3 py-2 text-[12.5px]">
+                <li key={i} className="flex items-center gap-3.5 py-3 text-[12.5px]">
                   <span
-                    className="w-1.5 h-1.5 rounded-full shrink-0"
-                    style={{ background: r.outcome.ok ? "var(--color-verify)" : "var(--color-critical)" }}
+                    className={`w-2 h-2 rounded-full shrink-0 ${
+                      r.outcome.ok ? "bg-verify" : "bg-critical"
+                    }`}
                   />
-                  <span className="font-mono text-ink-dim w-20 shrink-0">{timeAgo(r.ts)}</span>
+                  <span className="font-mono text-[11.5px] text-ink-faint w-20 shrink-0 tabular-nums">
+                    {timeAgo(r.ts, nowMs)}
+                  </span>
                   <span className="font-mono text-ink truncate flex-1">
                     {r.target ?? "scope default"}
                     {itemLabel ? <span className="text-signal"> · {itemLabel}</span> : null}
                     {angleLabel ? <span className="text-ink-faint"> · {angleLabel}</span> : null}
                   </span>
-                  <span className="text-ink-dim shrink-0 max-w-[260px] truncate">
+                  <span className="text-ink-dim font-mono text-[11.5px] shrink-0 max-w-[260px] truncate">
                     {r.outcome.ok ? "ok" : r.outcome.error ?? "failed"}
                   </span>
                 </li>

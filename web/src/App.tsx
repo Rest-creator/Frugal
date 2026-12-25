@@ -1,5 +1,18 @@
-import { useCallback, useEffect, useState } from "react";
-import { StatusPill } from "./components/ui";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import {
+  CloseIcon,
+  FileCheckIcon,
+  FrugalMark,
+  LayersIcon,
+  MenuIcon,
+  NetworkIcon,
+  RadarIcon,
+  RocketIcon,
+  ShieldIcon,
+  SparklesIcon,
+  WrenchIcon,
+} from "./components/Icons";
+import { Button, TextInput } from "./components/ui";
 import { RunBar } from "./components/RunBar";
 import { api, ApiError, getApiKey, setApiKey } from "./lib/api";
 import { useEvents } from "./lib/useEvents";
@@ -23,14 +36,10 @@ import { IncidentsView } from "./views/IncidentsView";
 import { UpgradesView } from "./views/forge/UpgradesView";
 import { DeploymentsView } from "./views/forge/DeploymentsView";
 
-const SCOUT_TABS = [
-  { id: "scope", label: "Scope & target" },
-  { id: "tools", label: "Tools & arsenal" },
-  { id: "cockpit", label: "1. Coordinator" },
-  { id: "evidence", label: "2. Evidence graph" },
-  { id: "hypotheses", label: "3. Hypotheses" },
-  { id: "incidents", label: "4. Report" },
-] as const;
+type Mode = "scout" | "forge";
+type ScoutTabId = "scope" | "tools" | "cockpit" | "evidence" | "hypotheses" | "incidents";
+type ForgeTabId = "upgrades" | "deployments";
+type TabId = ScoutTabId | ForgeTabId;
 
 interface BadgeCounts {
   evidence: number;
@@ -38,46 +47,53 @@ interface BadgeCounts {
   report: number;
 }
 
-const FORGE_TABS = [
-  { id: "upgrades", label: "Upgrade queue" },
-  { id: "deployments", label: "Deployments" },
-] as const;
-
-type Mode = "scout" | "forge";
-type ScoutTabId = (typeof SCOUT_TABS)[number]["id"];
-type ForgeTabId = (typeof FORGE_TABS)[number]["id"];
-type TabId = ScoutTabId | ForgeTabId;
+interface NavItem {
+  id: TabId;
+  label: string;
+  stage?: string;
+  icon: (props: { className?: string }) => ReactNode;
+  badge?: number | null;
+  liveDot?: boolean;
+}
 
 function KeyGate({ onReady }: { onReady: () => void }) {
   const [value, setValue] = useState("");
   return (
-    <div className="h-full flex items-center justify-center">
+    <div className="min-h-full flex items-center justify-center px-5 py-12 bg-bg">
       <form
-        className="w-[360px] border border-line bg-surface rounded-sm p-6"
+        className="w-full max-w-[400px] rounded-2xl border border-line bg-surface p-8 shadow-sm view-enter"
         onSubmit={(e) => {
           e.preventDefault();
           setApiKey(value);
           onReady();
         }}
       >
-        <h1 className="font-display text-lg text-ink mb-1">Frugal Scout</h1>
-        <p className="text-ink-dim text-[12.5px] mb-4">
-          Paste the operator key printed when the API server started
-          (<span className="font-mono text-ink">~/.config/frugal/api_token</span>).
+        <div className="flex items-center gap-2.5 mb-6">
+          <FrugalMark className="w-6 h-6 text-ink" />
+          <span className="font-display text-[16px] font-semibold tracking-[-0.03em] text-ink">
+            Frugal
+          </span>
+        </div>
+        <h1 className="font-display text-[22px] font-semibold tracking-[-0.03em] text-ink leading-tight mb-2">
+          Operator access
+        </h1>
+        <p className="text-ink-dim text-[13px] leading-relaxed mb-6">
+          Paste the operator key generated when the API server started (
+          <span className="font-mono text-ink text-[12px]">~/.config/frugal/api_token</span>).
         </p>
-        <input
-          autoFocus
-          value={value}
-          onChange={(e) => setValue(e.target.value)}
-          placeholder="X-Frugal-Api-Key"
-          className="w-full rounded-sm border border-line-strong bg-bg px-2.5 py-2 text-[12.5px] font-mono text-ink placeholder:text-ink-faint focus:border-signal-dim mb-3"
-        />
-        <button
-          type="submit"
-          className="w-full px-3 py-2 text-[12.5px] rounded-sm border border-signal-dim text-signal hover:bg-signal/10"
-        >
-          Connect
-        </button>
+        <div className="flex flex-col gap-3">
+          <TextInput
+            autoFocus
+            type="password"
+            value={value}
+            onChange={(e) => setValue(e.target.value)}
+            placeholder="X-Frugal-Api-Key"
+            aria-label="Operator API Key"
+          />
+          <Button type="submit" variant="primary" className="w-full py-2.5">
+            Connect to workspace
+          </Button>
+        </div>
       </form>
     </div>
   );
@@ -87,13 +103,18 @@ export default function App() {
   const [hasKey, setHasKey] = useState(() => Boolean(getApiKey()));
   const [mode, setMode] = useState<Mode>("scout");
   const [tab, setTab] = useState<TabId>("cockpit");
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [lastIncident, setLastIncident] = useState<WsEvent | null>(null);
   const [passActive, setPassActive] = useState(false);
   const [passStartedAt, setPassStartedAt] = useState<number | null>(null);
   const [externalPassError, setExternalPassError] = useState<string | null>(null);
   const [runBarRefresh, setRunBarRefresh] = useState(0);
   const [toolEvents, setToolEvents] = useState<ToolEvent[]>([]);
-  const [badgeCounts, setBadgeCounts] = useState<BadgeCounts>({ evidence: 0, hypotheses: 0, report: 0 });
+  const [badgeCounts, setBadgeCounts] = useState<BadgeCounts>({
+    evidence: 0,
+    hypotheses: 0,
+    report: 0,
+  });
   const [toolsCatalog, setToolsCatalog] = useState<ToolsCatalogResponse | null>(null);
   const [toolsLoading, setToolsLoading] = useState(false);
   const [huntStatus, setHuntStatus] = useState<HuntStatus | null>(null);
@@ -169,7 +190,10 @@ export default function App() {
     setPassStartedAt(Date.now());
     setTab("cockpit");
     try {
-      const res = (await api.probeOnce(target, itemId)) as { killed?: boolean; error?: string | null };
+      const res = (await api.probeOnce(target, itemId)) as {
+        killed?: boolean;
+        error?: string | null;
+      };
       if (res?.killed) setExternalPassError("Pass stopped via kill switch.");
       else if (res?.error) setExternalPassError(res.error);
     } catch (e) {
@@ -231,187 +255,305 @@ export default function App() {
   function switchMode(next: Mode) {
     setMode(next);
     setTab(next === "scout" ? "cockpit" : "upgrades");
+    setMobileNavOpen(false);
   }
 
-  const tabs = mode === "scout" ? SCOUT_TABS : FORGE_TABS;
+  function navigateTo(next: TabId) {
+    setTab(next);
+    setMobileNavOpen(false);
+  }
 
-  return (
-    <div className="min-h-full flex flex-col">
-      <header className="border-b border-line px-5 py-3 flex items-center gap-4">
-        <h1 className="font-display text-[15px] font-medium text-ink">Frugal</h1>
-        <div className="flex border border-line-strong rounded-sm overflow-hidden">
+  const scoutSetup: NavItem[] = [
+    { id: "scope", label: "Scope & target", icon: ShieldIcon },
+    {
+      id: "tools",
+      label: "Tools & arsenal",
+      icon: WrenchIcon,
+      badge: toolsCatalog ? toolsCatalog.tools.length : null,
+    },
+  ];
+
+  const scoutPipeline: NavItem[] = [
+    {
+      id: "cockpit",
+      label: "Coordinator",
+      stage: "01",
+      icon: RadarIcon,
+      liveDot: Boolean(passActive || huntStatus?.active),
+    },
+    {
+      id: "evidence",
+      label: "Evidence graph",
+      stage: "02",
+      icon: NetworkIcon,
+      badge: badgeCounts.evidence,
+    },
+    {
+      id: "hypotheses",
+      label: "Hypotheses",
+      stage: "03",
+      icon: SparklesIcon,
+      badge: badgeCounts.hypotheses,
+    },
+    {
+      id: "incidents",
+      label: "Report",
+      stage: "04",
+      icon: FileCheckIcon,
+      badge: badgeCounts.report,
+    },
+  ];
+
+  const forgeNav: NavItem[] = [
+    { id: "upgrades", label: "Upgrade queue", icon: LayersIcon },
+    { id: "deployments", label: "Deployments", icon: RocketIcon },
+  ];
+
+  const renderNavItem = (item: NavItem) => {
+    const active = tab === item.id;
+    const Icon = item.icon;
+    return (
+      <button
+        key={item.id}
+        onClick={() => navigateTo(item.id)}
+        className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13px] transition-all duration-150 border ${
+          active
+            ? "bg-surface-raised border-line text-ink font-medium shadow-sm"
+            : "border-transparent text-ink-dim hover:text-ink hover:bg-surface-raised/50"
+        }`}
+      >
+        <Icon className={`w-4 h-4 shrink-0 ${active ? "text-ink" : "text-ink-faint"}`} />
+        <span className="truncate flex-1 text-left flex items-center gap-2">
+          {item.stage ? (
+            <span className="font-mono text-[10.5px] text-ink-faint tabular-nums">{item.stage}</span>
+          ) : null}
+          <span className="truncate">{item.label}</span>
+        </span>
+        {item.liveDot ? (
+          <span className="w-1.5 h-1.5 rounded-full bg-signal animate-pulse shrink-0" />
+        ) : null}
+        {item.badge != null ? (
+          <span
+            className={`font-mono text-[10.5px] px-1.5 py-[1px] rounded-md tabular-nums ${
+              active
+                ? "bg-bg text-ink-dim border border-line"
+                : "text-ink-faint"
+            }`}
+          >
+            {item.badge}
+          </span>
+        ) : null}
+      </button>
+    );
+  };
+
+  const sidebarContent = (
+    <div className="flex flex-col h-full">
+      <div className="px-5 pt-5 pb-4 flex items-center justify-between">
+        <div className="flex items-center gap-2.5">
+          <FrugalMark className="w-5 h-5 text-ink" />
+          <span className="font-display text-[15px] font-semibold tracking-[-0.03em] text-ink">
+            Frugal
+          </span>
+        </div>
+        <button
+          onClick={() => setMobileNavOpen(false)}
+          className="lg:hidden inline-flex items-center justify-center w-7 h-7 rounded-lg text-ink-dim hover:text-ink hover:bg-surface-raised"
+          aria-label="Close navigation"
+        >
+          <CloseIcon className="w-4 h-4" />
+        </button>
+      </div>
+
+      <div className="px-4 pb-5">
+        <div className="grid grid-cols-2 rounded-xl bg-bg p-1 border border-line">
           <button
             onClick={() => switchMode("scout")}
-            className={`px-2.5 py-1 text-[11.5px] font-mono ${
-              mode === "scout" ? "bg-signal/10 text-signal" : "text-ink-dim hover:text-ink"
+            className={`py-1.5 rounded-lg text-[12px] font-medium transition-all duration-150 ${
+              mode === "scout"
+                ? "bg-surface-raised text-ink shadow-sm border border-line"
+                : "text-ink-dim hover:text-ink border border-transparent"
             }`}
           >
             Scout
           </button>
           <button
             onClick={() => switchMode("forge")}
-            className={`px-2.5 py-1 text-[11.5px] font-mono border-l border-line-strong ${
-              mode === "forge" ? "bg-critical/10 text-critical" : "text-ink-dim hover:text-ink"
+            className={`py-1.5 rounded-lg text-[12px] font-medium transition-all duration-150 ${
+              mode === "forge"
+                ? "bg-surface-raised text-ink shadow-sm border border-line"
+                : "text-ink-dim hover:text-ink border border-transparent"
             }`}
           >
             Forge
           </button>
         </div>
-        <div className="ml-auto flex items-center gap-2">
-          <StatusPill tone={status === "live" ? "verify" : status === "down" ? "critical" : "muted"}>
-            {status === "live" ? "live" : status === "down" ? "reconnecting" : "connecting"}
-          </StatusPill>
-        </div>
-      </header>
+      </div>
 
-      {mode === "forge" ? (
-        <nav className="border-b border-line px-5 flex gap-5">
-          {tabs.map((t) => (
-            <button
-              key={t.id}
-              onClick={() => setTab(t.id)}
-              className={`py-2.5 text-[12.5px] border-b-2 -mb-px transition-colors ${
-                tab === t.id ? "border-critical text-ink" : "border-transparent text-ink-dim hover:text-ink"
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
-        </nav>
-      ) : (
-        <nav className="border-b border-line px-5 py-2.5 flex flex-wrap items-center gap-4">
-          <button
-            onClick={() => setTab("scope")}
-            className={`text-[12px] font-mono pb-0.5 border-b transition-colors ${
-              tab === "scope" ? "border-signal text-ink" : "border-transparent text-ink-dim hover:text-ink"
-            }`}
-          >
-            Scope &amp; target
-          </button>
-          <button
-            onClick={() => setTab("tools")}
-            className={`flex items-center gap-1.5 text-[12px] font-mono pb-0.5 border-b transition-colors ${
-              tab === "tools" ? "border-signal text-ink" : "border-transparent text-ink-dim hover:text-ink"
-            }`}
-          >
-            Tools &amp; arsenal
-            {toolsCatalog ? (
-              <span className="font-mono text-[10.5px] px-1.5 py-[1px] rounded-sm bg-surface-raised border border-line-strong text-ink-dim">
-                {toolsCatalog.tools.length}
-              </span>
-            ) : null}
-          </button>
-          <div className="w-px h-4 bg-line" />
-          <div className="flex items-stretch">
-            {SCOUT_TABS.filter((t) => t.id !== "scope" && t.id !== "tools").map((t, i) => {
-              const count =
-                t.id === "evidence"
-                  ? badgeCounts.evidence
-                  : t.id === "hypotheses"
-                    ? badgeCounts.hypotheses
-                    : t.id === "incidents"
-                      ? badgeCounts.report
-                      : null;
-              const active = tab === t.id;
-              return (
-                <div key={t.id} className="flex items-center">
-                  {i > 0 ? <span className="text-ink-faint px-1.5 text-[13px]">›</span> : null}
-                  <button
-                    onClick={() => setTab(t.id)}
-                    className={`flex items-center gap-2 pl-3 pr-2.5 py-1.5 rounded-sm border-l-2 transition-colors ${
-                      active ? "border-signal bg-signal/5 text-ink" : "border-transparent text-ink-dim hover:text-ink"
-                    }`}
-                  >
-                    <span className="text-[12.5px]">{t.label}</span>
-                    {active && t.id === "cockpit" && (passActive || huntStatus?.active) ? (
-                      <span className="w-1.5 h-1.5 rounded-full bg-signal animate-pulse" />
-                    ) : null}
-                    {count !== null ? (
-                      <span className="font-mono text-[10.5px] px-1.5 py-[1px] rounded-sm bg-surface-raised border border-line-strong text-ink-dim">
-                        {count}
-                      </span>
-                    ) : null}
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        </nav>
-      )}
-
-      {mode === "scout" ? (
-        <RunBar
-          passActive={passActive}
-          passStartedAt={passStartedAt}
-          huntStatus={huntStatus}
-          refreshKey={runBarRefresh}
-          onResetBreaker={handleResetBreaker}
-          onStopHunt={handleStopHunt}
-        />
-      ) : null}
-
-      <main className="flex-1 px-5 py-5 max-w-[1100px] w-full mx-auto">
+      <nav className="flex-1 overflow-y-auto px-3 space-y-6">
         {mode === "scout" ? (
           <>
-            {tab === "scope" ? (
-              <ScopeView onScopeUpdated={() => setRunBarRefresh((n) => n + 1)} />
-            ) : null}
-            {tab === "tools" ? (
-              <ToolsView
-                catalog={toolsCatalog}
-                loading={toolsLoading}
-                onRefresh={() => loadTools(true)}
-                passActive={passActive || Boolean(huntStatus?.active)}
-                authorizedPaths={scopePolicy?.allowlisted_paths ?? []}
-                onFireArsenal={(itemId, target) => handleFireArsenalItem(itemId, target)}
-              />
-            ) : null}
-            {tab === "cockpit" ? (
-              <CockpitView
-                passActive={passActive}
-                huntStatus={huntStatus}
-                scopeRefreshKey={runBarRefresh}
-                totalTools={toolsCatalog?.tools.length ?? 0}
-                arsenalItems={toolsCatalog?.arsenal ?? []}
-                externalError={externalPassError}
-                onPassActiveChange={(active) => {
-                  setPassActive(active);
-                  setPassStartedAt(active ? Date.now() : null);
-                  if (active) setExternalPassError(null);
-                  if (!active) setRunBarRefresh((n) => n + 1);
-                }}
-                onHuntChange={(next) => {
-                  setHuntStatus(next);
-                  setRunBarRefresh((n) => n + 1);
-                }}
-                onFireArsenalItem={handleFireArsenalItem}
-                onResetBreaker={handleResetBreaker}
-                onStopHunt={handleStopHunt}
-                onOpenTools={() => setTab("tools")}
-                lastEvent={lastIncident}
-                liveToolEvents={toolEvents}
-                onClearToolEvents={() => setToolEvents([])}
-              />
-            ) : null}
-            {tab === "evidence" ? (
-              <EvidenceView lastEvent={lastIncident} liveToolEvents={toolEvents} />
-            ) : null}
-            {tab === "hypotheses" ? (
-              <HypothesesView
-                passActive={passActive || Boolean(huntStatus?.active)}
-                onDispatch={handleDispatchHypothesis}
-                onHypothesesChanged={() => setRunBarRefresh((n) => n + 1)}
-              />
-            ) : null}
-            {tab === "incidents" ? <IncidentsView lastEvent={lastIncident} /> : null}
+            <div>
+              <div className="text-[10.5px] uppercase tracking-[0.08em] text-ink-faint font-medium px-3 mb-2">
+                Setup
+              </div>
+              <div className="space-y-0.5">{scoutSetup.map(renderNavItem)}</div>
+            </div>
+            <div>
+              <div className="text-[10.5px] uppercase tracking-[0.08em] text-ink-faint font-medium px-3 mb-2">
+                Pipeline
+              </div>
+              <div className="space-y-0.5">{scoutPipeline.map(renderNavItem)}</div>
+            </div>
           </>
         ) : (
-          <>
-            {tab === "upgrades" ? <UpgradesView /> : null}
-            {tab === "deployments" ? <DeploymentsView /> : null}
-          </>
+          <div>
+            <div className="text-[10.5px] uppercase tracking-[0.08em] text-ink-faint font-medium px-3 mb-2">
+              Self-improvement
+            </div>
+            <div className="space-y-0.5">{forgeNav.map(renderNavItem)}</div>
+          </div>
         )}
-      </main>
+      </nav>
+
+      <div className="px-5 py-4 border-t border-line mt-auto flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <span
+            className={`w-2 h-2 rounded-full shrink-0 ${
+              status === "live"
+                ? "bg-verify"
+                : status === "down"
+                  ? "bg-critical"
+                  : "bg-ink-faint animate-pulse"
+            }`}
+          />
+          <span className="text-[12px] text-ink-dim truncate">
+            {status === "live"
+              ? "Live stream"
+              : status === "down"
+                ? "Reconnecting"
+                : "Connecting"}
+          </span>
+        </div>
+        <span className="font-mono text-[10.5px] text-ink-faint uppercase">
+          {mode}
+        </span>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-full flex bg-bg">
+      <aside className="hidden lg:flex flex-col w-[244px] shrink-0 h-screen sticky top-0 border-r border-line bg-surface">
+        {sidebarContent}
+      </aside>
+
+      {mobileNavOpen ? (
+        <div className="fixed inset-0 z-40 lg:hidden flex">
+          <div
+            className="fixed inset-0 bg-black/65 backdrop-blur-xs"
+            onClick={() => setMobileNavOpen(false)}
+          />
+          <aside className="relative z-10 w-[264px] max-w-[82vw] h-full border-r border-line bg-surface flex flex-col">
+            {sidebarContent}
+          </aside>
+        </div>
+      ) : null}
+
+      <div className="flex-1 min-w-0 flex flex-col min-h-screen">
+        {mode === "scout" ? (
+          <RunBar
+            passActive={passActive}
+            passStartedAt={passStartedAt}
+            huntStatus={huntStatus}
+            refreshKey={runBarRefresh}
+            onResetBreaker={handleResetBreaker}
+            onStopHunt={handleStopHunt}
+            onOpenMobileNav={() => setMobileNavOpen(true)}
+          />
+        ) : (
+          <header className="lg:hidden sticky top-0 z-20 bg-bg/85 backdrop-blur-md border-b border-line px-5 py-3 flex items-center gap-3">
+            <button
+              onClick={() => setMobileNavOpen(true)}
+              className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-line bg-surface text-ink-dim hover:text-ink"
+              aria-label="Open navigation"
+            >
+              <MenuIcon className="w-4 h-4" />
+            </button>
+            <div className="flex items-center gap-2">
+              <FrugalMark className="w-4 h-4 text-ink" />
+              <span className="font-display text-[14px] font-semibold tracking-[-0.02em] text-ink">
+                Frugal Forge
+              </span>
+            </div>
+          </header>
+        )}
+
+        <main className="flex-1 px-5 sm:px-8 py-7 max-w-[1240px] w-full mx-auto">
+          <div key={`${mode}-${tab}`} className="view-enter">
+            {mode === "scout" ? (
+              <>
+                {tab === "scope" ? (
+                  <ScopeView onScopeUpdated={() => setRunBarRefresh((n) => n + 1)} />
+                ) : null}
+                {tab === "tools" ? (
+                  <ToolsView
+                    catalog={toolsCatalog}
+                    loading={toolsLoading}
+                    onRefresh={() => loadTools(true)}
+                    passActive={passActive || Boolean(huntStatus?.active)}
+                    authorizedPaths={scopePolicy?.allowlisted_paths ?? []}
+                    onFireArsenal={(itemId, target) => handleFireArsenalItem(itemId, target)}
+                  />
+                ) : null}
+                {tab === "cockpit" ? (
+                  <CockpitView
+                    passActive={passActive}
+                    huntStatus={huntStatus}
+                    scopeRefreshKey={runBarRefresh}
+                    totalTools={toolsCatalog?.tools.length ?? 0}
+                    arsenalItems={toolsCatalog?.arsenal ?? []}
+                    externalError={externalPassError}
+                    onPassActiveChange={(active) => {
+                      setPassActive(active);
+                      setPassStartedAt(active ? Date.now() : null);
+                      if (active) setExternalPassError(null);
+                      if (!active) setRunBarRefresh((n) => n + 1);
+                    }}
+                    onHuntChange={(next) => {
+                      setHuntStatus(next);
+                      setRunBarRefresh((n) => n + 1);
+                    }}
+                    onFireArsenalItem={handleFireArsenalItem}
+                    onResetBreaker={handleResetBreaker}
+                    onStopHunt={handleStopHunt}
+                    onOpenTools={() => setTab("tools")}
+                    lastEvent={lastIncident}
+                    liveToolEvents={toolEvents}
+                    onClearToolEvents={() => setToolEvents([])}
+                  />
+                ) : null}
+                {tab === "evidence" ? (
+                  <EvidenceView lastEvent={lastIncident} liveToolEvents={toolEvents} />
+                ) : null}
+                {tab === "hypotheses" ? (
+                  <HypothesesView
+                    passActive={passActive || Boolean(huntStatus?.active)}
+                    onDispatch={handleDispatchHypothesis}
+                    onHypothesesChanged={() => setRunBarRefresh((n) => n + 1)}
+                  />
+                ) : null}
+                {tab === "incidents" ? <IncidentsView lastEvent={lastIncident} /> : null}
+              </>
+            ) : (
+              <>
+                {tab === "upgrades" ? <UpgradesView /> : null}
+                {tab === "deployments" ? <DeploymentsView /> : null}
+              </>
+            )}
+          </div>
+        </main>
+      </div>
     </div>
   );
 }

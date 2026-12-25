@@ -1,7 +1,21 @@
 import { useEffect, useState } from "react";
 import { api, ApiError } from "../lib/api";
-import type { Incident, IncidentStatus, VerifyAllResult, VerifyResult, WsEvent } from "../lib/types";
-import { Button, EmptyState, Panel, SeverityBar, StatusPill } from "../components/ui";
+import type {
+  Incident,
+  IncidentStatus,
+  VerifyAllResult,
+  VerifyResult,
+  WsEvent,
+} from "../lib/types";
+import { CheckIcon, CloseIcon } from "../components/Icons";
+import {
+  Button,
+  EmptyState,
+  PageHeader,
+  Panel,
+  SeverityBar,
+  StatusPill,
+} from "../components/ui";
 
 const STATUS_TONE: Record<IncidentStatus, "verify" | "signal" | "muted"> = {
   open: "signal",
@@ -11,11 +25,15 @@ const STATUS_TONE: Record<IncidentStatus, "verify" | "signal" | "muted"> = {
 
 function VerifiedMark({ incident }: { incident: Incident }) {
   if (!incident.last_verified_at) {
-    return <span className="text-ink-faint text-[11px]">never</span>;
+    return <span className="text-ink-faint text-[11.5px] font-mono">never</span>;
   }
   return (
-    <span className="text-verify text-[11px] font-mono" title={`Last verified ${incident.last_verified_at}`}>
-      ✓ verified
+    <span
+      className="inline-flex items-center gap-1 text-verify text-[11.5px] font-mono"
+      title={`Last verified ${incident.last_verified_at}`}
+    >
+      <CheckIcon className="w-3.5 h-3.5" />
+      verified
     </span>
   );
 }
@@ -32,47 +50,65 @@ function Drawer({
   verifying: boolean;
 }) {
   return (
-    <div className="fixed inset-0 z-10 flex justify-end">
-      <div className="flex-1 bg-black/50" onClick={onClose} />
-      <aside className="w-[460px] h-full bg-surface border-l border-line p-5 overflow-y-auto">
-        <div className="flex items-start justify-between gap-3 mb-3">
-          <div>
-            <div className="font-mono text-[11.5px] text-ink-dim">{incident.incident_id}</div>
-            <h3 className="font-display text-[15px] text-ink mt-0.5">{incident.title}</h3>
+    <div className="fixed inset-0 z-40 flex justify-end">
+      <div className="flex-1 bg-black/60 backdrop-blur-xs" onClick={onClose} />
+      <aside className="w-full max-w-[500px] h-full bg-surface border-l border-line p-6 overflow-y-auto shadow-2xl">
+        <div className="flex items-start justify-between gap-4 mb-5">
+          <div className="min-w-0">
+            <div className="font-mono text-[11.5px] text-ink-faint">{incident.incident_id}</div>
+            <h3 className="font-display text-[18px] font-semibold tracking-[-0.025em] text-ink mt-1 leading-snug">
+              {incident.title}
+            </h3>
           </div>
-          <button onClick={onClose} className="text-ink-dim hover:text-ink text-[13px]">
-            Close
+          <button
+            onClick={onClose}
+            className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-ink-dim hover:text-ink hover:bg-surface-raised transition-colors shrink-0"
+            aria-label="Close drawer"
+          >
+            <CloseIcon className="w-4 h-4" />
           </button>
         </div>
-        <div className="flex items-center gap-2 mb-4">
+
+        <div className="flex flex-wrap items-center gap-2.5 mb-6 pb-5 border-b border-line">
           <SeverityBar severity={incident.severity} />
-          <span className="text-[12px] text-ink-dim capitalize">{incident.severity}</span>
+          <span className="text-[12.5px] text-ink-dim capitalize font-medium">
+            {incident.severity}
+          </span>
           <StatusPill tone={STATUS_TONE[incident.status]}>{incident.status}</StatusPill>
           <VerifiedMark incident={incident} />
         </div>
-        <div className="mb-4">
+
+        <div className="mb-6">
           <Button variant="primary" onClick={() => onVerify(incident.incident_id)} disabled={verifying}>
             {verifying ? "Verifying…" : "Verify now"}
           </Button>
         </div>
-        <dl className="text-[12.5px] flex flex-col gap-2 mb-4">
+
+        <dl className="text-[13px] flex flex-col gap-4 mb-6">
           <div>
-            <dt className="text-ink-dim">Target</dt>
-            <dd className="font-mono text-ink">{incident.target}</dd>
+            <dt className="text-[11.5px] uppercase tracking-[0.06em] text-ink-faint mb-1">Target</dt>
+            <dd className="font-mono text-ink break-all">{incident.target}</dd>
           </div>
           <div>
-            <dt className="text-ink-dim">Remediation</dt>
-            <dd className="text-ink">{incident.remediation || "—"}</dd>
+            <dt className="text-[11.5px] uppercase tracking-[0.06em] text-ink-faint mb-1">
+              Remediation
+            </dt>
+            <dd className="text-ink-dim leading-relaxed">{incident.remediation || "—"}</dd>
           </div>
           <div>
-            <dt className="text-ink-dim">First / last seen</dt>
-            <dd className="font-mono text-ink">
+            <dt className="text-[11.5px] uppercase tracking-[0.06em] text-ink-faint mb-1">
+              First / last seen
+            </dt>
+            <dd className="font-mono text-ink-dim text-[12px]">
               {incident.first_seen} → {incident.last_seen}
             </dd>
           </div>
         </dl>
-        <div className="text-ink-dim text-[11.5px] mb-1.5">Raw evidence</div>
-        <pre className="font-mono text-[11.5px] text-ink bg-bg border border-line rounded-sm p-3 overflow-x-auto whitespace-pre-wrap">
+
+        <div className="text-[11.5px] uppercase tracking-[0.06em] text-ink-faint mb-2">
+          Raw evidence
+        </div>
+        <pre className="font-mono text-[11.5px] text-ink-dim bg-bg border border-line rounded-xl p-4 overflow-x-auto whitespace-pre-wrap leading-relaxed">
           {JSON.stringify(incident, null, 2)}
         </pre>
       </aside>
@@ -81,14 +117,31 @@ function Drawer({
 }
 
 function VerifySummary({ result }: { result: VerifyAllResult }) {
-  const order: VerifyResult["transition"][] = ["FIXED", "STILL OPEN", "REGRESSED", "STILL MITIGATED", "ERROR"];
+  const order: VerifyResult["transition"][] = [
+    "FIXED",
+    "STILL OPEN",
+    "REGRESSED",
+    "STILL MITIGATED",
+    "ERROR",
+  ];
   return (
-    <div className="flex items-center gap-3 text-[12px] font-mono text-ink-dim mb-3 border border-line rounded-sm px-3 py-2">
-      <span className="text-ink">Verified {result.checked}:</span>
+    <div className="flex flex-wrap items-center gap-3 text-[12px] font-mono text-ink-dim rounded-xl border border-line bg-surface px-4 py-3">
+      <span className="text-ink font-medium">Verified {result.checked}:</span>
       {order
         .filter((k) => result.counts[k])
         .map((k) => (
-          <span key={k} className={k === "FIXED" ? "text-verify" : k === "STILL OPEN" ? "text-signal" : k === "REGRESSED" ? "text-critical" : "text-ink-dim"}>
+          <span
+            key={k}
+            className={
+              k === "FIXED"
+                ? "text-verify"
+                : k === "STILL OPEN"
+                  ? "text-signal"
+                  : k === "REGRESSED"
+                    ? "text-critical"
+                    : "text-ink-dim"
+            }
+          >
             {k} {result.counts[k]}
           </span>
         ))}
@@ -106,7 +159,10 @@ export function IncidentsView({ lastEvent }: { lastEvent: WsEvent | null }) {
   const [error, setError] = useState<string | null>(null);
 
   const load = () => {
-    api.getIncidents({ status: filter || undefined }).then((d) => setIncidents(d as Incident[])).catch(() => {});
+    api
+      .getIncidents({ status: filter || undefined })
+      .then((d) => setIncidents(d as Incident[]))
+      .catch(() => {});
   };
   useEffect(load, [filter]);
   useEffect(() => {
@@ -144,71 +200,90 @@ export function IncidentsView({ lastEvent }: { lastEvent: WsEvent | null }) {
   }
 
   return (
-    <>
+    <div className="flex flex-col gap-6">
+      <PageHeader
+        kicker="Stage 04 · Verified Ledger"
+        title="Report & incidents"
+        description="Persistent incident ledger with deterministic re-verification and raw evidence drill-down."
+        action={
+          <Button variant="primary" onClick={verifyAllOpen} disabled={verifyingAll}>
+            {verifyingAll ? "Verifying…" : "Verify all open"}
+          </Button>
+        }
+      />
+
       {summary ? <VerifySummary result={summary} /> : null}
-      {error ? <p className="text-critical text-[12px] mb-3">{error}</p> : null}
+      {error ? (
+        <div className="rounded-xl border border-critical-dim bg-critical/10 px-4 py-3 text-[12.5px] font-mono text-critical">
+          {error}
+        </div>
+      ) : null}
+
       <Panel
         title={`Incident ledger · ${incidents.length}`}
         action={
-          <div className="flex items-center gap-3">
-            <div className="flex gap-1">
-              {(["", "open", "mitigated", "accepted_risk"] as const).map((s) => (
-                <button
-                  key={s}
-                  onClick={() => setFilter(s)}
-                  className={`px-2 py-1 text-[11.5px] rounded-sm border ${
-                    filter === s ? "border-signal-dim text-signal" : "border-transparent text-ink-dim hover:text-ink"
-                  }`}
-                >
-                  {s || "all"}
-                </button>
-              ))}
-            </div>
-            <Button onClick={verifyAllOpen} disabled={verifyingAll}>
-              {verifyingAll ? "Verifying…" : "Verify all open"}
-            </Button>
+          <div className="flex flex-wrap gap-1 rounded-xl bg-bg p-1 border border-line">
+            {(["", "open", "mitigated", "accepted_risk"] as const).map((s) => (
+              <button
+                key={s}
+                onClick={() => setFilter(s)}
+                className={`px-2.5 py-1 text-[11.5px] font-medium rounded-lg transition-all duration-150 ${
+                  filter === s
+                    ? "bg-surface-raised text-ink shadow-sm border border-line"
+                    : "text-ink-dim hover:text-ink border border-transparent"
+                }`}
+              >
+                {s ? s.replace("_", " ") : "all"}
+              </button>
+            ))}
           </div>
         }
+        bodyClassName="p-0"
       >
         {incidents.length === 0 ? (
           <EmptyState>No incidents match this filter.</EmptyState>
         ) : (
-          <table className="w-full text-[12.5px]">
-            <thead>
-              <tr className="text-left text-ink-dim border-b border-line">
-                <th className="font-normal pb-2 pr-3 w-5"></th>
-                <th className="font-normal pb-2 pr-3">Finding</th>
-                <th className="font-normal pb-2 pr-3 font-mono">Target</th>
-                <th className="font-normal pb-2 pr-3">Status</th>
-                <th className="font-normal pb-2 pr-3">Verified</th>
-                <th className="font-normal pb-2">Last seen</th>
-              </tr>
-            </thead>
-            <tbody>
-              {incidents.map((inc) => (
-                <tr
-                  key={inc.incident_id}
-                  className="border-b border-line/60 last:border-0 cursor-pointer hover:bg-surface-raised"
-                  onClick={() => setSelected(inc)}
-                >
-                  <td className="py-2 pr-3">
-                    <SeverityBar severity={inc.severity} />
-                  </td>
-                  <td className="py-2 pr-3 text-ink">{inc.title}</td>
-                  <td className="py-2 pr-3 font-mono text-ink-dim">{inc.target}</td>
-                  <td className="py-2 pr-3">
-                    <StatusPill tone={STATUS_TONE[inc.status]}>{inc.status}</StatusPill>
-                  </td>
-                  <td className="py-2 pr-3">
-                    <VerifiedMark incident={inc} />
-                  </td>
-                  <td className="py-2 font-mono text-ink-dim">{inc.last_seen}</td>
+          <div className="overflow-x-auto">
+            <table className="w-full text-[13px] min-w-[680px]">
+              <thead>
+                <tr className="text-left text-[11.5px] uppercase tracking-[0.06em] text-ink-faint border-b border-line">
+                  <th className="font-medium py-3 pl-6 pr-3 w-4"></th>
+                  <th className="font-medium py-3 pr-4">Finding</th>
+                  <th className="font-medium py-3 pr-4">Target</th>
+                  <th className="font-medium py-3 pr-4">Status</th>
+                  <th className="font-medium py-3 pr-4">Verified</th>
+                  <th className="font-medium py-3 pr-6 text-right">Last seen</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {incidents.map((inc) => (
+                  <tr
+                    key={inc.incident_id}
+                    className="cursor-pointer hover:bg-surface-raised transition-colors"
+                    onClick={() => setSelected(inc)}
+                  >
+                    <td className="py-3.5 pl-6 pr-3">
+                      <SeverityBar severity={inc.severity} />
+                    </td>
+                    <td className="py-3.5 pr-4 text-ink font-medium">{inc.title}</td>
+                    <td className="py-3.5 pr-4 font-mono text-[12px] text-ink-dim">{inc.target}</td>
+                    <td className="py-3.5 pr-4">
+                      <StatusPill tone={STATUS_TONE[inc.status]}>{inc.status}</StatusPill>
+                    </td>
+                    <td className="py-3.5 pr-4">
+                      <VerifiedMark incident={inc} />
+                    </td>
+                    <td className="py-3.5 pr-6 font-mono text-[12px] text-ink-dim text-right tabular-nums">
+                      {inc.last_seen}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </Panel>
+
       {selected ? (
         <Drawer
           incident={selected}
@@ -217,6 +292,6 @@ export function IncidentsView({ lastEvent }: { lastEvent: WsEvent | null }) {
           verifying={verifyingId === selected.incident_id}
         />
       ) : null}
-    </>
+    </div>
   );
 }

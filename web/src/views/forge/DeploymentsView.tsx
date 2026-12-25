@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, ApiError } from "../../lib/api";
 import type { Deployment } from "../../lib/types";
-import { Button, EmptyState, Panel } from "../../components/ui";
+import { Button, EmptyState, PageHeader, Panel } from "../../components/ui";
 
 export function DeploymentsView() {
   const [deployments, setDeployments] = useState<Deployment[]>([]);
@@ -29,39 +29,67 @@ export function DeploymentsView() {
   }
 
   return (
-    <div className="flex flex-col gap-4">
-      {error ? <p className="text-critical text-[12px]">{error}</p> : null}
-      <Panel title={`Deployment ledger · ${deployments.length}`}>
+    <div className="flex flex-col gap-6">
+      <PageHeader
+        kicker="Forge · Promotion History"
+        title="Deployments"
+        description="Audit trail of approved patches promoted to live modules, with one-click backup rollback."
+      />
+
+      {error ? (
+        <div className="rounded-xl border border-critical-dim bg-critical/10 px-4 py-3 text-[12.5px] font-mono text-critical">
+          {error}
+        </div>
+      ) : null}
+
+      <Panel title={`Deployment ledger · ${deployments.length}`} bodyClassName="px-6 py-2">
         {deployments.length === 0 ? (
           <EmptyState>No deployments yet.</EmptyState>
         ) : (
-          <ul className="flex flex-col divide-y divide-line/60">
+          <ul className="flex flex-col divide-y divide-line">
             {deployments.map((d) => (
-              <li key={d.deploy_id} className="py-3">
-                <div className="flex items-start justify-between gap-3">
+              <li key={d.deploy_id} className="py-4">
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-baseline gap-2">
-                      <span className="font-mono text-[12px] text-ink">{d.deploy_id}</span>
-                      <span className="text-[11px] text-ink-faint font-mono">{d.deployed_at}</span>
+                    <div className="flex flex-wrap items-baseline gap-2.5">
+                      <span className="font-mono text-[12.5px] font-medium text-ink">
+                        {d.deploy_id}
+                      </span>
+                      <span className="text-[11.5px] text-ink-faint font-mono">
+                        {d.deployed_at}
+                      </span>
                     </div>
-                    <div className="text-[12.5px] text-ink mt-1 font-mono truncate">{d.live_target}</div>
-                    <div className="text-[11.5px] text-ink-dim mt-0.5">
+                    <div className="text-[13px] text-ink mt-1 font-mono truncate">
+                      {d.live_target}
+                    </div>
+                    <div className="text-[12px] text-ink-dim mt-1">
                       candidate {d.candidate_id} · approved by {d.approved_by}
                     </div>
                     {d.approval_notes ? (
-                      <div className="text-[11.5px] text-ink-faint mt-0.5 italic">"{d.approval_notes}"</div>
+                      <div className="text-[12px] text-ink-faint mt-1 italic">
+                        "{d.approval_notes}"
+                      </div>
                     ) : null}
                   </div>
                   {confirmId === d.deploy_id ? (
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span className="text-[11.5px] text-critical">Restore the pre-deploy backup?</span>
-                      <Button variant="danger" onClick={() => rollback(d.deploy_id)} disabled={rollingBack === d.deploy_id}>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <span className="text-[12px] text-critical">Restore pre-deploy backup?</span>
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        onClick={() => rollback(d.deploy_id)}
+                        disabled={rollingBack === d.deploy_id}
+                      >
                         {rollingBack === d.deploy_id ? "Rolling back…" : "Confirm"}
                       </Button>
-                      <Button onClick={() => setConfirmId(null)}>Cancel</Button>
+                      <Button size="sm" variant="ghost" onClick={() => setConfirmId(null)}>
+                        Cancel
+                      </Button>
                     </div>
                   ) : (
-                    <Button onClick={() => setConfirmId(d.deploy_id)}>Rollback</Button>
+                    <Button size="sm" onClick={() => setConfirmId(d.deploy_id)}>
+                      Rollback
+                    </Button>
                   )}
                 </div>
               </li>

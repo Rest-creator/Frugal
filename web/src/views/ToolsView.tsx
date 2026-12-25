@@ -1,6 +1,14 @@
 import { useMemo, useState } from "react";
 import type { ArsenalToolItem, CyberTool, ToolsCatalogResponse } from "../lib/types";
-import { Button, EmptyState, Panel, StatusPill } from "../components/ui";
+import { CheckIcon, CopyIcon, RefreshIcon } from "../components/Icons";
+import {
+  Button,
+  EmptyState,
+  MetricCard,
+  PageHeader,
+  Panel,
+  StatusPill,
+} from "../components/ui";
 
 type FilterId = "all" | "ready" | "native" | "docker" | "url" | "codebase";
 
@@ -58,75 +66,78 @@ export function ToolsView({
   }
 
   return (
-    <div className="flex flex-col gap-4">
-      <Panel
-        title="Cyber tools & offensive arsenal"
+    <div className="flex flex-col gap-6">
+      <PageHeader
+        kicker="Arsenal Inventory"
+        title="Tools & arsenal"
+        description="Every native analyzer, sandboxed Docker scanner, and executable offensive module registered inside Frugal Scout."
         action={
-          <div className="flex items-center gap-2">
+          <>
             {catalog ? (
-              <StatusPill tone={catalog.docker.available ? "verify" : "critical"}>
+              <StatusPill tone={catalog.docker.available ? "verify" : "critical"} dot>
                 docker: {catalog.docker.available ? catalog.docker.detail : "unavailable"}
               </StatusPill>
             ) : null}
             <Button onClick={onRefresh} disabled={loading}>
-              {loading ? "Checking…" : "Re-check availability"}
+              <RefreshIcon className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+              {loading ? "Checking…" : "Re-check"}
             </Button>
+          </>
+        }
+      />
+
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <MetricCard label="Total tools" value={tools.length} />
+        <MetricCard label="Ready now" value={readyCount} accent="verify" />
+        <MetricCard
+          label="Native / Docker"
+          value={
+            <>
+              {nativeCount}
+              <span className="text-ink-faint font-normal mx-1.5">/</span>
+              {dockerCount}
+            </>
+          }
+        />
+        <MetricCard label="Arsenal modules" value={arsenal.length} accent="signal" />
+      </div>
+
+      <Panel
+        title={`Registered cyber tools · ${filteredTools.length}`}
+        action={
+          <div className="flex flex-wrap gap-1 rounded-xl bg-bg p-1 border border-line">
+            {FILTERS.map((f) => (
+              <button
+                key={f.id}
+                onClick={() => setFilter(f.id)}
+                className={`px-2.5 py-1 text-[11.5px] font-medium rounded-lg transition-all duration-150 ${
+                  filter === f.id
+                    ? "bg-surface-raised text-ink shadow-sm border border-line"
+                    : "text-ink-dim hover:text-ink border border-transparent"
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
           </div>
         }
       >
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4">
-          <div className="border border-line rounded-sm bg-surface-raised px-3 py-2">
-            <div className="text-[11px] text-ink-dim">Total tools</div>
-            <div className="font-mono text-[18px] text-ink">{tools.length}</div>
-          </div>
-          <div className="border border-line rounded-sm bg-surface-raised px-3 py-2">
-            <div className="text-[11px] text-ink-dim">Ready now</div>
-            <div className="font-mono text-[18px] text-verify">{readyCount}</div>
-          </div>
-          <div className="border border-line rounded-sm bg-surface-raised px-3 py-2">
-            <div className="text-[11px] text-ink-dim">Native / Docker</div>
-            <div className="font-mono text-[18px] text-ink">
-              {nativeCount} <span className="text-ink-faint">/</span> {dockerCount}
-            </div>
-          </div>
-          <div className="border border-line rounded-sm bg-surface-raised px-3 py-2">
-            <div className="text-[11px] text-ink-dim">Arsenal modules</div>
-            <div className="font-mono text-[18px] text-signal">{arsenal.length}</div>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap gap-1.5">
-          {FILTERS.map((f) => (
-            <button
-              key={f.id}
-              onClick={() => setFilter(f.id)}
-              className={`px-2.5 py-1 text-[11.5px] font-mono rounded-sm border transition-colors ${
-                filter === f.id
-                  ? "border-signal-dim bg-signal/10 text-signal"
-                  : "border-line-strong text-ink-dim hover:text-ink"
-              }`}
-            >
-              {f.label}
-            </button>
-          ))}
-        </div>
-      </Panel>
-
-      <Panel title={`Registered cyber tools · ${filteredTools.length}`}>
         {!catalog ? (
           <EmptyState>Loading tool catalog…</EmptyState>
         ) : filteredTools.length === 0 ? (
           <EmptyState>No tools match the selected filter.</EmptyState>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {filteredTools.map((tool) => (
               <article
                 key={tool.id}
-                className="border border-line-strong bg-surface-raised rounded-sm p-4 flex flex-col gap-2.5"
+                className="border border-line bg-surface-raised hover:bg-surface-hover hover:border-line-strong rounded-xl p-5 flex flex-col gap-3 transition-colors"
               >
-                <div className="flex items-start justify-between gap-2">
+                <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <h3 className="font-display text-[14px] text-ink font-medium">{tool.name}</h3>
+                    <h3 className="font-display text-[15px] font-semibold tracking-[-0.02em] text-ink">
+                      {tool.name}
+                    </h3>
                     <div className="font-mono text-[11px] text-ink-faint mt-0.5">
                       {tool.id} · {tool.category}
                     </div>
@@ -135,37 +146,37 @@ export function ToolsView({
                     <StatusPill tone={tool.runtime === "native" ? "muted" : "signal"}>
                       {tool.runtime}
                     </StatusPill>
-                    <StatusPill tone={tool.available ? "verify" : "critical"}>
-                      {tool.available ? "ready" : "missing image"}
+                    <StatusPill tone={tool.available ? "verify" : "critical"} dot>
+                      {tool.available ? "ready" : "missing"}
                     </StatusPill>
                   </div>
                 </div>
 
-                <p className="text-[12.5px] text-ink-dim leading-relaxed">{tool.description}</p>
+                <p className="text-[13px] text-ink-dim leading-relaxed">{tool.description}</p>
 
-                <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
-                  <span className="text-ink-faint">source:</span>
-                  <span className="px-1.5 py-0.5 rounded-sm bg-bg border border-line text-ink-dim">
-                    {tool.source}
-                  </span>
-                  <span className="text-ink-faint ml-1">targets:</span>
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono pt-1">
+                  <span className="text-ink-faint mr-0.5">targets</span>
                   {tool.target_types.map((tt) => (
                     <span
                       key={tt}
-                      className="px-1.5 py-0.5 rounded-sm bg-bg border border-line text-ink-dim"
+                      className="px-2 py-0.5 rounded-md bg-bg border border-line text-ink-dim"
                     >
                       {tt}
                     </span>
                   ))}
+                  <span className="text-ink-faint ml-2 mr-0.5">source</span>
+                  <span className="px-2 py-0.5 rounded-md bg-bg border border-line text-ink-dim">
+                    {tool.source}
+                  </span>
                 </div>
 
                 {tool.linked_arsenal_ids.length > 0 ? (
                   <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
-                    <span className="text-ink-faint">arsenal:</span>
+                    <span className="text-ink-faint mr-0.5">arsenal</span>
                     {tool.linked_arsenal_ids.map((aid) => (
                       <span
                         key={aid}
-                        className="px-1.5 py-0.5 rounded-sm bg-signal/5 border border-signal-dim/50 text-signal"
+                        className="px-2 py-0.5 rounded-md bg-signal/10 border border-signal-dim text-signal"
                       >
                         {aid}
                       </span>
@@ -174,13 +185,25 @@ export function ToolsView({
                 ) : null}
 
                 {!tool.available && tool.pull_cmd ? (
-                  <div className="mt-1 bg-bg border border-critical-dim/50 rounded-sm px-2.5 py-1.5 flex items-center justify-between gap-2">
-                    <code className="font-mono text-[11px] text-ink-dim truncate">{tool.pull_cmd}</code>
+                  <div className="mt-1 bg-bg border border-critical-dim rounded-xl px-3 py-2 flex items-center justify-between gap-2">
+                    <code className="font-mono text-[11px] text-ink-dim truncate">
+                      {tool.pull_cmd}
+                    </code>
                     <button
                       onClick={() => copyPull(tool)}
-                      className="font-mono text-[11px] text-signal hover:underline shrink-0"
+                      className="inline-flex items-center gap-1 font-mono text-[11px] text-ink hover:text-white shrink-0"
                     >
-                      {copiedId === tool.id ? "copied" : "copy"}
+                      {copiedId === tool.id ? (
+                        <>
+                          <CheckIcon className="w-3 h-3 text-verify" />
+                          copied
+                        </>
+                      ) : (
+                        <>
+                          <CopyIcon className="w-3 h-3" />
+                          copy
+                        </>
+                      )}
                     </button>
                   </div>
                 ) : null}
@@ -190,53 +213,52 @@ export function ToolsView({
         )}
       </Panel>
 
-      <Panel title={`Executable offensive arsenal · ${arsenal.length}`}>
+      <Panel title={`Executable offensive arsenal · ${arsenal.length}`} bodyClassName="px-6 py-2">
         {arsenal.length === 0 ? (
           <EmptyState>No active arsenal modules loaded.</EmptyState>
         ) : (
-          <div className="flex flex-col divide-y divide-line/60">
-            {arsenal.map((item: ArsenalToolItem) => (
-              <div key={item.id} className="py-3 flex items-start justify-between gap-4">
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-mono text-[13px] text-ink">{item.id}</span>
-                    <StatusPill tone="muted">{item.kind}</StatusPill>
-                    <span className="font-mono text-[11px] text-ink-faint">v{item.version}</span>
-                    <span className="font-mono text-[11px] text-ink-faint">
-                      {item.source}
-                    </span>
+          <div className="flex flex-col divide-y divide-line">
+            {arsenal.map((item: ArsenalToolItem) => {
+              const isPathOnly = !item.target_types.includes("url") && item.target_types.includes("path");
+              const firstPath = authorizedPaths[0];
+              const disabled = passActive || (isPathOnly && !firstPath);
+              return (
+                <div
+                  key={item.id}
+                  className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-[13px] font-medium text-ink">{item.id}</span>
+                      <StatusPill tone="muted">{item.kind}</StatusPill>
+                      <span className="font-mono text-[11px] text-ink-faint">v{item.version}</span>
+                      <span className="font-mono text-[11px] text-ink-faint">{item.source}</span>
+                    </div>
+                    <p className="text-[13px] text-ink-dim mt-1 leading-relaxed">
+                      {item.description}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-1.5 text-[11px] font-mono text-ink-faint">
+                      <span>targets: {item.target_types.join(", ")}</span>
+                      {item.angle_summary ? <span>angle: {item.angle_summary}</span> : null}
+                      {item.tool_ids.length > 0 ? <span>tools: {item.tool_ids.join(", ")}</span> : null}
+                    </div>
                   </div>
-                  <p className="text-[12.5px] text-ink-dim mt-1">{item.description}</p>
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1.5 text-[11px] font-mono text-ink-faint">
-                    <span>targets: {item.target_types.join(", ")}</span>
-                    {item.angle_summary ? <span>angle: {item.angle_summary}</span> : null}
-                    {item.tool_ids.length > 0 ? (
-                      <span>tools: {item.tool_ids.join(", ")}</span>
-                    ) : null}
-                  </div>
+                  <Button
+                    variant="default"
+                    disabled={disabled}
+                    onClick={() => onFireArsenal(item.id, isPathOnly ? firstPath : undefined)}
+                  >
+                    {isPathOnly && !firstPath
+                      ? "Authorize codebase first"
+                      : passActive
+                        ? "Active…"
+                        : isPathOnly
+                          ? `Scan ${firstPath.split("/").filter(Boolean).pop()}`
+                          : "Fire in Coordinator"}
+                  </Button>
                 </div>
-                {(() => {
-                  const isPathOnly = !item.target_types.includes("url") && item.target_types.includes("path");
-                  const firstPath = authorizedPaths[0];
-                  const disabled = passActive || (isPathOnly && !firstPath);
-                  return (
-                    <Button
-                      variant="primary"
-                      disabled={disabled}
-                      onClick={() => onFireArsenal(item.id, isPathOnly ? firstPath : undefined)}
-                    >
-                      {isPathOnly && !firstPath
-                        ? "Authorize a codebase first"
-                        : passActive
-                          ? "Active…"
-                          : isPathOnly
-                            ? `Scan ${firstPath.split("/").filter(Boolean).pop()}`
-                            : "Fire in Coordinator"}
-                    </Button>
-                  );
-                })()}
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </Panel>

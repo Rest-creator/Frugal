@@ -6,7 +6,15 @@ import type {
   LocalCodebasesResponse,
   ScopePolicy,
 } from "../lib/types";
-import { Button, EmptyState, KeyValue, Panel, StatusPill, TextInput } from "../components/ui";
+import {
+  Button,
+  EmptyState,
+  KeyValue,
+  PageHeader,
+  Panel,
+  StatusPill,
+  TextInput,
+} from "../components/ui";
 
 export function ScopeView({ onScopeUpdated }: { onScopeUpdated?: () => void } = {}) {
   const [scope, setScope] = useState<ScopePolicy | null>(null);
@@ -103,7 +111,9 @@ export function ScopeView({ onScopeUpdated }: { onScopeUpdated?: () => void } = 
     try {
       const res = (await api.cloneGithubRepo(repo)) as GithubCloneResponse;
       setScope(res.scope);
-      setNotice(`${res.action === "updated" ? "Updated" : "Cloned"} & authorized ${res.repo} → ${res.path}`);
+      setNotice(
+        `${res.action === "updated" ? "Updated" : "Cloned"} & authorized ${res.repo} → ${res.path}`,
+      );
       load();
       onScopeUpdated?.();
     } catch (e) {
@@ -129,19 +139,26 @@ export function ScopeView({ onScopeUpdated }: { onScopeUpdated?: () => void } = 
   }, [ghRes, ghFilter]);
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <Panel title="Fail-closed allowlist">
-          {error ? (
-            <div className="mb-3 rounded-sm border border-critical-dim/60 bg-critical/5 px-3 py-2 text-[12px] font-mono text-critical break-words">
-              {error}
-            </div>
-          ) : null}
-          {notice ? (
-            <div className="mb-3 rounded-sm border border-verify-dim/60 bg-verify/5 px-3 py-2 text-[12px] font-mono text-verify break-words">
-              {notice}
-            </div>
-          ) : null}
+    <div className="flex flex-col gap-6">
+      <PageHeader
+        kicker="Authorization Boundary"
+        title="Scope & target"
+        description="Fail-closed allowlist governing every request and scan. Any host, CIDR, URL, or codebase missing from this boundary is refused before execution."
+      />
+
+      {error ? (
+        <div className="rounded-xl border border-critical-dim bg-critical/10 px-4 py-3 text-[12.5px] font-mono text-critical break-words">
+          {error}
+        </div>
+      ) : null}
+      {notice ? (
+        <div className="rounded-xl border border-verify-dim bg-verify/10 px-4 py-3 text-[12.5px] font-mono text-verify break-words">
+          {notice}
+        </div>
+      ) : null}
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+        <Panel title="Fail-closed allowlist" bodyClassName="px-6 py-3">
           {!scope && !error ? <EmptyState>Loading scope…</EmptyState> : null}
           {scope ? (
             <div>
@@ -171,8 +188,8 @@ export function ScopeView({ onScopeUpdated }: { onScopeUpdated?: () => void } = 
           ) : null}
         </Panel>
 
-        <div className="flex flex-col gap-4">
-          <Panel title="Rate & duration limits">
+        <div className="flex flex-col gap-6">
+          <Panel title="Rate & duration limits" bodyClassName="px-6 py-3">
             {scope ? (
               <div>
                 <KeyValue label="Max requests/sec" value={scope.max_rps} />
@@ -184,11 +201,11 @@ export function ScopeView({ onScopeUpdated }: { onScopeUpdated?: () => void } = 
             )}
           </Panel>
 
-          <Panel title="Add an authorized web host">
-            <p className="text-ink-dim text-[12px] mb-2.5">
-              Only hosts, CIDRs, URLs, and codebases listed here can ever be probed.
-            </p>
-            <div className="flex gap-2">
+          <Panel
+            title="Authorize web host"
+            subtitle="Only hosts, CIDRs, URLs, and codebases listed here can ever be probed"
+          >
+            <div className="flex gap-2.5">
               <TextInput
                 value={addHost}
                 onChange={(e) => setAddHost(e.target.value)}
@@ -204,9 +221,10 @@ export function ScopeView({ onScopeUpdated }: { onScopeUpdated?: () => void } = 
       </div>
 
       <Panel
-        title={`Local codebases · ${localRes?.projects_root ?? "~/Projects"}`}
+        title="Local codebases"
+        subtitle={localRes?.projects_root ?? "~/Projects"}
         action={
-          <div className="w-52">
+          <div className="w-56">
             <TextInput
               value={localFilter}
               onChange={(e) => setLocalFilter(e.target.value)}
@@ -215,7 +233,7 @@ export function ScopeView({ onScopeUpdated }: { onScopeUpdated?: () => void } = 
           </div>
         }
       >
-        <div className="flex gap-2 mb-3">
+        <div className="flex flex-col sm:flex-row gap-2.5 mb-4">
           <TextInput
             value={addPath}
             onChange={(e) => setAddPath(e.target.value)}
@@ -231,36 +249,33 @@ export function ScopeView({ onScopeUpdated }: { onScopeUpdated?: () => void } = 
         ) : filteredLocal.length === 0 ? (
           <EmptyState>No matching local directories.</EmptyState>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2 max-h-[260px] overflow-y-auto pr-1">
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5 max-h-[300px] overflow-y-auto pr-1">
             {filteredLocal.map((c) => (
               <div
                 key={c.path}
-                className={`border rounded-sm px-3 py-2 flex items-center justify-between gap-2 bg-surface-raised ${
+                className={`border rounded-xl px-4 py-3 flex items-center justify-between gap-3 bg-surface-raised transition-colors hover:bg-surface-hover ${
                   c.authorized ? "border-verify-dim" : "border-line"
                 }`}
               >
                 <div className="min-w-0">
-                  <div className="font-mono text-[12px] text-ink truncate">{c.name}</div>
-                  <div className="flex items-center gap-1.5 mt-0.5">
+                  <div className="font-mono text-[12.5px] font-medium text-ink truncate">
+                    {c.name}
+                  </div>
+                  <div className="flex items-center gap-2 mt-1">
                     {c.is_git ? (
-                      <span className="font-mono text-[10px] text-ink-faint">git</span>
+                      <span className="font-mono text-[10.5px] text-ink-faint">git</span>
                     ) : null}
-                    {c.authorized ? (
-                      <StatusPill tone="verify">authorized</StatusPill>
-                    ) : null}
+                    {c.authorized ? <StatusPill tone="verify">authorized</StatusPill> : null}
                   </div>
                 </div>
-                <button
+                <Button
+                  size="sm"
+                  variant={c.authorized ? "danger" : "default"}
                   disabled={saving}
                   onClick={() => (c.authorized ? removeAllowedPath(c.path) : addAllowedPath(c.path))}
-                  className={`font-mono text-[11px] px-2 py-0.5 rounded-sm border shrink-0 transition-colors ${
-                    c.authorized
-                      ? "border-critical-dim text-critical hover:bg-critical/10"
-                      : "border-signal-dim text-signal hover:bg-signal/10"
-                  }`}
                 >
                   {c.authorized ? "Remove" : "Authorize"}
-                </button>
+                </Button>
               </div>
             ))}
           </div>
@@ -268,10 +283,11 @@ export function ScopeView({ onScopeUpdated }: { onScopeUpdated?: () => void } = 
       </Panel>
 
       <Panel
-        title="GitHub repositories (gh CLI)"
+        title="GitHub repositories"
+        subtitle="Cloned and authorized via authenticated gh CLI"
         action={
           ghRes?.available ? (
-            <div className="w-52">
+            <div className="w-56">
               <TextInput
                 value={ghFilter}
                 onChange={(e) => setGhFilter(e.target.value)}
@@ -290,34 +306,37 @@ export function ScopeView({ onScopeUpdated }: { onScopeUpdated?: () => void } = 
         ) : filteredGh.length === 0 ? (
           <EmptyState>No matching GitHub repositories.</EmptyState>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-[260px] overflow-y-auto pr-1">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-[300px] overflow-y-auto pr-1">
             {filteredGh.map((repo) => (
               <div
                 key={repo.nameWithOwner}
-                className={`border rounded-sm px-3 py-2 flex items-center justify-between gap-2 bg-surface-raised ${
+                className={`border rounded-xl px-4 py-3 flex items-center justify-between gap-3 bg-surface-raised transition-colors hover:bg-surface-hover ${
                   repo.authorized ? "border-verify-dim" : "border-line"
                 }`}
               >
                 <div className="min-w-0">
-                  <div className="font-mono text-[12px] text-ink truncate">{repo.nameWithOwner}</div>
-                  <div className="flex items-center gap-1.5 mt-0.5 text-[10.5px] font-mono text-ink-faint">
+                  <div className="font-mono text-[12.5px] font-medium text-ink truncate">
+                    {repo.nameWithOwner}
+                  </div>
+                  <div className="flex items-center gap-2 mt-1 text-[11px] font-mono text-ink-faint">
                     <span>{repo.isPrivate ? "private" : "public"}</span>
                     <span>·</span>
                     <span>{repo.defaultBranch}</span>
                     {repo.authorized ? <StatusPill tone="verify">authorized</StatusPill> : null}
                   </div>
                 </div>
-                <button
+                <Button
+                  size="sm"
+                  variant="default"
                   disabled={cloningRepo !== null}
                   onClick={() => cloneAndAuthorize(repo.nameWithOwner)}
-                  className="font-mono text-[11px] px-2 py-0.5 rounded-sm border border-signal-dim text-signal hover:bg-signal/10 shrink-0 disabled:opacity-40"
                 >
                   {cloningRepo === repo.nameWithOwner
                     ? "Cloning…"
                     : repo.authorized
                       ? "Pull & refresh"
                       : "Clone & authorize"}
-                </button>
+                </Button>
               </div>
             ))}
           </div>
