@@ -18,7 +18,7 @@ import config
 import scope as scope_mod
 from arsenal import registry as arsenal_registry
 from orchestrator import probe_loop
-from reporter.jsonl_log import append_jsonl_rotated
+from reporter.jsonl_log import append_jsonl_rotated, compact_probe_outcome
 
 from . import cli_bridge
 
@@ -74,10 +74,18 @@ class HuntController:
             pass
 
     def _append_run(self, target: str | None, item: str | None, outcome: dict[str, Any]) -> None:
+        actual_item, angle_name, compact = compact_probe_outcome(outcome)
         try:
             append_jsonl_rotated(
                 config.PROBE_RUNS_FILE,
-                {"ts": time.time(), "target": target, "item": item, "outcome": outcome},
+                {
+                    "ts": time.time(),
+                    "target": target,
+                    "item": item,
+                    "actual_item": actual_item or item,
+                    "angle": angle_name,
+                    "outcome": compact,
+                },
                 max_bytes=config.PROBE_RUNS_MAX_BYTES,
                 backup_count=config.PROBE_RUNS_BACKUP_COUNT,
             )

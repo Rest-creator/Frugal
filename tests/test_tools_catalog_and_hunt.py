@@ -179,3 +179,74 @@ def test_probe_reset_breaker_clears_tripped_state(tmp_path: Path) -> None:
     assert st["circuit_open"] is False
     assert st["circuit_manual_resume"] is False
     assert st["circuit_reason"] is None
+
+
+def test_compact_probe_outcome_strips_bloat_and_preserves_summary() -> None:
+    from reporter.jsonl_log import compact_probe_outcome
+
+    raw = {
+        "ok": True,
+        "circuit_open": False,
+        "tool_events_run_id": "abc123",
+        "angle": {"angle_name": "baseline-fast", "headers": {"User-Agent": "x"}},
+        "result": {
+            "item_id": "web-baseline-headers",
+            "target": "https://app.example.test",
+            "blocked": False,
+            "surfaces": ["/", "/login"],
+            "incidents": {"created": ["INC-1"], "updated": ["INC-2", "INC-3"]},
+            "upgrade_requests": [{"request_id": "UPG-1"}],
+        },
+        "state": {
+            "pass_count": 7,
+            "last_item_id": "web-baseline-headers",
+            "last_angle": "baseline-fast",
+            "last_target": "https://app.example.test",
+            "circuit_open": False,
+            "audit_events": [{"at": "x", "event": "y", "detail": "z"}] * 50,
+            "recent_latencies": [100] * 60,
+        },
+    }
+    actual_item, angle_name, compact = compact_probe_outcome(raw)
+    assert actual_item == "web-baseline-headers"
+    assert angle_name == "baseline-fast"
+    assert "audit_events" not in compact["state"]
+    assert "recent_latencies" not in compact["state"]
+    assert compact["result"]["surfaces_count"] == 2
+    assert compact["result"]["incidents_created"] == 1
+    assert compact["result"]["incidents_updated"] == 2
+    assert compact["result"]["upgrades_count"] == 1
+    assert compact["state"]["pass_count"] == 7
+
+
+def test_auto_rotate_skips_unpulled_docker_images(tmp_path: Path) -> None:
+    from orchestrator import probe_loop
+    from sandbox import runner as sandbox_runner
+
+    scope_path = _write_scope(tmp_path)
+    state_path = tmp_path / "probe_state.json"
+    ledger_path = tmp_path / "incidents.jsonl"
+
+    fake_items = [
+        {"id": "nuclei-item", "kind": "profile", "target_types": ["url"], "data": {"tool_id": "nuclei"}},
+        {"id": "headers-item", "kind": "profile", "target_types": ["url"], "data": {"tool_id": "web-headers-tls"}},
+    ]
+    fired: list[str] = []
+
+    def fake_exec(item_id: str, target: str, **_kw):
+        fired.append(item_id)
+        return {"ok": True, "item_id": item_id, "target": target, "health_events": []}
+
+    with (
+        patch.object(probe_loop.arsenal_registry, "list_arsenal", return_value=fake_items),
+        patch.object(sandbox_runner, "image_available", return_value=(False, "missing")),
+        patch.object(probe_loop.adversarial_runner, "execute_arsenal_item", side_effect=fake_exec),
+    ):
+        probe_loop.run_probe_pass(
+            target="https://app.example.test",
+            state_path=state_path,
+            scope_path=scope_path,
+            ledger_path=ledger_path,
+        )
+
+    assert fired == ["headers-item"]

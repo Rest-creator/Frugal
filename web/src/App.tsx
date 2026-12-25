@@ -98,9 +98,12 @@ export default function App() {
   const [huntStatus, setHuntStatus] = useState<HuntStatus | null>(null);
 
   const handleEvent = useCallback((ev: WsEvent) => {
+    if (ev.type === "tool_event") {
+      setToolEvents((list) => [...list.slice(-299), ev.data]);
+      return;
+    }
     setLastIncident(ev);
     if (ev.type === "probe_run") setRunBarRefresh((n) => n + 1);
-    if (ev.type === "tool_event") setToolEvents((list) => [...list.slice(-299), ev.data]);
   }, []);
   const { status } = useEvents(handleEvent, hasKey);
 

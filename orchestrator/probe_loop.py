@@ -551,6 +551,24 @@ def run_probe_pass(
         applicable = [i for i in arsenal_registry.list_arsenal(default_dir=default_dir, live_dir=live_dir) if tkind in i.get("target_types", [])]
         if not applicable:
             return {"ok": False, "circuit_open": False, "state": state, "error": f"No active arsenal items match target type '{tkind}'."}
+        if executor is None:
+            from sandbox import runner as sandbox_runner
+
+            docker_images = {
+                "gitleaks": "zricethezav/gitleaks:latest",
+                "trivy": "aquasec/trivy:latest",
+                "semgrep": "semgrep/semgrep:latest",
+                "nuclei": "projectdiscovery/nuclei:latest",
+            }
+            ready_items = []
+            for cand in applicable:
+                tid = str((cand.get("data") or {}).get("tool_id") or "")
+                img = docker_images.get(tid)
+                if img and not sandbox_runner.image_available(img)[0]:
+                    continue
+                ready_items.append(cand)
+            if ready_items:
+                applicable = ready_items
         selected = applicable[state["rotation_index"] % len(applicable)]
 
     angle = select_next_angle(state["angle_index"])

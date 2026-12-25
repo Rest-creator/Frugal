@@ -181,10 +181,14 @@ export interface ProbeRunRecord {
   ts: number;
   target: string | null;
   item: string | null;
+  actual_item?: string | null;
+  angle?: string | null;
   outcome: {
     ok: boolean;
     circuit_open?: boolean;
     error?: string | null;
+    result?: { item_id?: string | null; [key: string]: unknown };
+    angle?: { angle_name?: string | null; [key: string]: unknown };
     [key: string]: unknown;
   };
 }

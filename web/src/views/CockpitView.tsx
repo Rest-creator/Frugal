@@ -319,20 +319,27 @@ export function CockpitView({
           <EmptyState>No probe passes recorded yet. Run one above.</EmptyState>
         ) : (
           <ul className="flex flex-col divide-y divide-line/60">
-            {runs.map((r, i) => (
-              <li key={i} className="flex items-center gap-3 py-2 text-[12.5px]">
-                <span
-                  className="w-1.5 h-1.5 rounded-full shrink-0"
-                  style={{ background: r.outcome.ok ? "var(--color-verify)" : "var(--color-critical)" }}
-                />
-                <span className="font-mono text-ink-dim w-20 shrink-0">{timeAgo(r.ts)}</span>
-                <span className="font-mono text-ink truncate flex-1">
-                  {r.target ?? "scope default"}
-                  {r.item ? <span className="text-ink-faint"> · {r.item}</span> : null}
-                </span>
-                <span className="text-ink-dim">{r.outcome.ok ? "ok" : r.outcome.error ?? "failed"}</span>
-              </li>
-            ))}
+            {runs.map((r, i) => {
+              const itemLabel = r.actual_item || r.item || r.outcome?.result?.item_id || null;
+              const angleLabel = r.angle || r.outcome?.angle?.angle_name || null;
+              return (
+                <li key={i} className="flex items-center gap-3 py-2 text-[12.5px]">
+                  <span
+                    className="w-1.5 h-1.5 rounded-full shrink-0"
+                    style={{ background: r.outcome.ok ? "var(--color-verify)" : "var(--color-critical)" }}
+                  />
+                  <span className="font-mono text-ink-dim w-20 shrink-0">{timeAgo(r.ts)}</span>
+                  <span className="font-mono text-ink truncate flex-1">
+                    {r.target ?? "scope default"}
+                    {itemLabel ? <span className="text-signal"> · {itemLabel}</span> : null}
+                    {angleLabel ? <span className="text-ink-faint"> · {angleLabel}</span> : null}
+                  </span>
+                  <span className="text-ink-dim shrink-0 max-w-[260px] truncate">
+                    {r.outcome.ok ? "ok" : r.outcome.error ?? "failed"}
+                  </span>
+                </li>
+              );
+            })}
           </ul>
         )}
       </Panel>

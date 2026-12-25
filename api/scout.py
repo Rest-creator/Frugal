@@ -14,7 +14,7 @@ import scope as scope_mod
 from ai import agent_bridge, hypotheses as hypotheses_mod
 from arsenal import registry as arsenal_registry
 from orchestrator import probe_loop
-from reporter.jsonl_log import append_jsonl_rotated, tail_jsonl
+from reporter.jsonl_log import append_jsonl_rotated, compact_probe_outcome, tail_jsonl
 from sandbox import runner as sandbox_runner
 from tools import registry as tools_registry
 from . import hunt
@@ -40,11 +40,14 @@ _HYP_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
 def _append_probe_run(target: str | None, item: str | None, outcome) -> None:
+    actual_item, angle_name, compact = compact_probe_outcome(outcome)
     record = {
         "ts": time.time(),
         "target": target,
         "item": item,
-        "outcome": outcome,
+        "actual_item": actual_item or item,
+        "angle": angle_name,
+        "outcome": compact,
     }
     append_jsonl_rotated(
         PROBE_RUNS_FILE,

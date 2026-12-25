@@ -149,3 +149,52 @@ def tail_jsonl(
                 backup, limit=eff_limit, predicate=predicate, max_read_bytes=max_read_bytes
             )
     return records
+
+
+def compact_probe_outcome(outcome: dict | None) -> tuple[str | None, str | None, dict]:
+    """Strip bulky `audit_events`/`recent_latencies` arrays from a `probe once`
+    outcome before persisting to `probe_runs.jsonl`.
+
+    Returns `(actual_item, angle_name, compact_outcome)`.
+    """
+    if not isinstance(outcome, dict):
+        return None, None, {"ok": False, "error": str(outcome)}
+
+    res = outcome.get("result") if isinstance(outcome.get("result"), dict) else {}
+    ang = outcome.get("angle") if isinstance(outcome.get("angle"), dict) else {}
+    st = outcome.get("state") if isinstance(outcome.get("state"), dict) else {}
+    incs = res.get("incidents") if isinstance(res.get("incidents"), dict) else {}
+
+    actual_item = res.get("item_id") or st.get("last_item_id")
+    angle_name = ang.get("angle_name") or st.get("last_angle")
+
+    compact: dict = {
+        "ok": bool(outcome.get("ok")),
+        "killed": bool(outcome.get("killed")) if outcome.get("killed") is not None else False,
+        "circuit_open": bool(outcome.get("circuit_open")) if outcome.get("circuit_open") is not None else None,
+        "error": outcome.get("error") or res.get("error"),
+        "tool_events_run_id": outcome.get("tool_events_run_id"),
+        "angle": {"angle_name": angle_name} if angle_name else None,
+        "result": {
+            "item_id": actual_item,
+            "target": res.get("target") or st.get("last_target"),
+            "blocked": bool(res.get("blocked")),
+            "error": res.get("error"),
+            "surfaces_count": len(res.get("surfaces") or []),
+            "incidents_created": len(incs.get("created") or []),
+            "incidents_updated": len(incs.get("updated") or []),
+            "upgrades_count": len(res.get("upgrade_requests") or []),
+        }
+        if res
+        else None,
+        "state": {
+            "pass_count": st.get("pass_count"),
+            "last_item_id": st.get("last_item_id"),
+            "last_angle": st.get("last_angle"),
+            "last_target": st.get("last_target"),
+            "circuit_open": st.get("circuit_open"),
+        }
+        if st
+        else None,
+    }
+    return actual_item, angle_name, compact
