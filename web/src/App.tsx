@@ -3,8 +3,18 @@ import { StatusPill } from "./components/ui";
 import { RunBar } from "./components/RunBar";
 import { api, ApiError, getApiKey, setApiKey } from "./lib/api";
 import { useEvents } from "./lib/useEvents";
-import type { HypothesesResponse, Hypothesis, HypothesisRunResponse, Incident, ToolEvent, WsEvent } from "./lib/types";
+import type {
+  HuntStatus,
+  HypothesesResponse,
+  Hypothesis,
+  HypothesisRunResponse,
+  Incident,
+  ToolEvent,
+  ToolsCatalogResponse,
+  WsEvent,
+} from "./lib/types";
 import { ScopeView } from "./views/ScopeView";
+import { ToolsView } from "./views/ToolsView";
 import { CockpitView } from "./views/CockpitView";
 import { EvidenceView } from "./views/EvidenceView";
 import { HypothesesView } from "./views/HypothesesView";
@@ -14,6 +24,7 @@ import { DeploymentsView } from "./views/forge/DeploymentsView";
 
 const SCOUT_TABS = [
   { id: "scope", label: "Scope & target" },
+  { id: "tools", label: "Tools & arsenal" },
   { id: "cockpit", label: "1. Coordinator" },
   { id: "evidence", label: "2. Evidence graph" },
   { id: "hypotheses", label: "3. Hypotheses" },
@@ -82,6 +93,9 @@ export default function App() {
   const [runBarRefresh, setRunBarRefresh] = useState(0);
   const [toolEvents, setToolEvents] = useState<ToolEvent[]>([]);
   const [badgeCounts, setBadgeCounts] = useState<BadgeCounts>({ evidence: 0, hypotheses: 0, report: 0 });
+  const [toolsCatalog, setToolsCatalog] = useState<ToolsCatalogResponse | null>(null);
+  const [toolsLoading, setToolsLoading] = useState(false);
+  const [huntStatus, setHuntStatus] = useState<HuntStatus | null>(null);
 
   const handleEvent = useCallback((ev: WsEvent) => {
     setLastIncident(ev);
@@ -89,6 +103,42 @@ export default function App() {
     if (ev.type === "tool_event") setToolEvents((list) => [...list.slice(-299), ev.data]);
   }, []);
   const { status } = useEvents(handleEvent, hasKey);
+
+  const loadTools = useCallback((refresh = false) => {
+    setToolsLoading(true);
+    api
+      .getTools(refresh)
+      .then((res) => setToolsCatalog(res as ToolsCatalogResponse))
+      .catch(() => {})
+      .finally(() => setToolsLoading(false));
+  }, []);
+
+  useEffect(() => {
+    if (!hasKey) return;
+    let active = true;
+    api
+      .getTools(false)
+      .then((res) => {
+        if (active) setToolsCatalog(res as ToolsCatalogResponse);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [hasKey]);
+
+  useEffect(() => {
+    if (!hasKey) return;
+    api.huntStatus().then((s) => setHuntStatus(s as HuntStatus)).catch(() => {});
+  }, [hasKey, runBarRefresh]);
+
+  useEffect(() => {
+    if (!hasKey || !huntStatus?.active) return;
+    const id = setInterval(() => {
+      api.huntStatus().then((s) => setHuntStatus(s as HuntStatus)).catch(() => {});
+    }, 2000);
+    return () => clearInterval(id);
+  }, [hasKey, huntStatus?.active]);
 
   useEffect(() => {
     if (!hasKey) return;
@@ -105,6 +155,46 @@ export default function App() {
       });
     });
   }, [hasKey, runBarRefresh, lastIncident]);
+
+  async function handleFireArsenalItem(itemId: string, target?: string) {
+    setToolEvents([]);
+    setExternalPassError(null);
+    setPassActive(true);
+    setPassStartedAt(Date.now());
+    setTab("cockpit");
+    try {
+      const res = (await api.probeOnce(target, itemId)) as { killed?: boolean; error?: string | null };
+      if (res?.killed) setExternalPassError("Pass stopped via kill switch.");
+      else if (res?.error) setExternalPassError(res.error);
+    } catch (e) {
+      setExternalPassError(e instanceof ApiError ? e.message : `Failed to run ${itemId}.`);
+    } finally {
+      setPassActive(false);
+      setPassStartedAt(null);
+      setRunBarRefresh((n) => n + 1);
+    }
+  }
+
+  async function handleResetBreaker() {
+    setExternalPassError(null);
+    try {
+      await api.resetBreaker();
+      setRunBarRefresh((n) => n + 1);
+    } catch (e) {
+      setExternalPassError(e instanceof ApiError ? e.message : "Failed to reset circuit breaker.");
+    }
+  }
+
+  async function handleStopHunt() {
+    try {
+      const res = (await api.huntStop()) as { status: HuntStatus };
+      if (res?.status) setHuntStatus(res.status);
+    } catch (e) {
+      setExternalPassError(e instanceof ApiError ? e.message : "Failed to stop hunt.");
+    } finally {
+      setRunBarRefresh((n) => n + 1);
+    }
+  }
 
   async function handleDispatchHypothesis(hyp: Hypothesis) {
     setToolEvents([]);
@@ -183,7 +273,7 @@ export default function App() {
           ))}
         </nav>
       ) : (
-        <nav className="border-b border-line px-5 py-2.5 flex items-center gap-4">
+        <nav className="border-b border-line px-5 py-2.5 flex flex-wrap items-center gap-4">
           <button
             onClick={() => setTab("scope")}
             className={`text-[12px] font-mono pb-0.5 border-b transition-colors ${
@@ -192,9 +282,22 @@ export default function App() {
           >
             Scope &amp; target
           </button>
+          <button
+            onClick={() => setTab("tools")}
+            className={`flex items-center gap-1.5 text-[12px] font-mono pb-0.5 border-b transition-colors ${
+              tab === "tools" ? "border-signal text-ink" : "border-transparent text-ink-dim hover:text-ink"
+            }`}
+          >
+            Tools &amp; arsenal
+            {toolsCatalog ? (
+              <span className="font-mono text-[10.5px] px-1.5 py-[1px] rounded-sm bg-surface-raised border border-line-strong text-ink-dim">
+                {toolsCatalog.tools.length}
+              </span>
+            ) : null}
+          </button>
           <div className="w-px h-4 bg-line" />
           <div className="flex items-stretch">
-            {SCOUT_TABS.filter((t) => t.id !== "scope").map((t, i) => {
+            {SCOUT_TABS.filter((t) => t.id !== "scope" && t.id !== "tools").map((t, i) => {
               const count =
                 t.id === "evidence"
                   ? badgeCounts.evidence
@@ -214,7 +317,7 @@ export default function App() {
                     }`}
                   >
                     <span className="text-[12.5px]">{t.label}</span>
-                    {active && t.id === "cockpit" && passActive ? (
+                    {active && t.id === "cockpit" && (passActive || huntStatus?.active) ? (
                       <span className="w-1.5 h-1.5 rounded-full bg-signal animate-pulse" />
                     ) : null}
                     {count !== null ? (
@@ -231,16 +334,34 @@ export default function App() {
       )}
 
       {mode === "scout" ? (
-        <RunBar passActive={passActive} passStartedAt={passStartedAt} refreshKey={runBarRefresh} />
+        <RunBar
+          passActive={passActive}
+          passStartedAt={passStartedAt}
+          huntStatus={huntStatus}
+          refreshKey={runBarRefresh}
+          onResetBreaker={handleResetBreaker}
+          onStopHunt={handleStopHunt}
+        />
       ) : null}
 
       <main className="flex-1 px-5 py-5 max-w-[1100px] w-full mx-auto">
         {mode === "scout" ? (
           <>
             {tab === "scope" ? <ScopeView /> : null}
+            {tab === "tools" ? (
+              <ToolsView
+                catalog={toolsCatalog}
+                loading={toolsLoading}
+                onRefresh={() => loadTools(true)}
+                passActive={passActive || Boolean(huntStatus?.active)}
+                onFireArsenal={(itemId) => handleFireArsenalItem(itemId)}
+              />
+            ) : null}
             {tab === "cockpit" ? (
               <CockpitView
                 passActive={passActive}
+                huntStatus={huntStatus}
+                arsenalItems={toolsCatalog?.arsenal ?? []}
                 externalError={externalPassError}
                 onPassActiveChange={(active) => {
                   setPassActive(active);
@@ -248,6 +369,13 @@ export default function App() {
                   if (active) setExternalPassError(null);
                   if (!active) setRunBarRefresh((n) => n + 1);
                 }}
+                onHuntChange={(next) => {
+                  setHuntStatus(next);
+                  setRunBarRefresh((n) => n + 1);
+                }}
+                onFireArsenalItem={handleFireArsenalItem}
+                onResetBreaker={handleResetBreaker}
+                onOpenTools={() => setTab("tools")}
                 lastEvent={lastIncident}
                 liveToolEvents={toolEvents}
                 onClearToolEvents={() => setToolEvents([])}
@@ -258,7 +386,7 @@ export default function App() {
             ) : null}
             {tab === "hypotheses" ? (
               <HypothesesView
-                passActive={passActive}
+                passActive={passActive || Boolean(huntStatus?.active)}
                 onDispatch={handleDispatchHypothesis}
                 onHypothesesChanged={() => setRunBarRefresh((n) => n + 1)}
               />

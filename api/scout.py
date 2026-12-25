@@ -13,10 +13,23 @@ import config
 import scope as scope_mod
 from ai import agent_bridge, hypotheses as hypotheses_mod
 from arsenal import registry as arsenal_registry
+from orchestrator import probe_loop
 from reporter.jsonl_log import append_jsonl_rotated, tail_jsonl
+from sandbox import runner as sandbox_runner
+from tools import registry as tools_registry
+from . import hunt
 from .cli_bridge import CliError, CliKilled, kill_active_pass, run_cli, run_cli_killable
 
 router = APIRouter(prefix="/api/scout", tags=["scout"])
+
+DOCKER_TOOL_IMAGES: dict[str, str] = {
+    "gitleaks": "zricethezav/gitleaks:latest",
+    "trivy": "aquasec/trivy:latest",
+    "semgrep": "semgrep/semgrep:latest",
+    "nuclei": "projectdiscovery/nuclei:latest",
+}
+_TOOLS_CACHE_TTL_S = 10.0
+_tools_cache: dict[str, object] = {"ts": 0.0, "payload": None}
 
 # Per-probe-run outcomes are durable JSONL under reports/, one line per
 # `probe once` call, so the UI has run history to read instead of only the
@@ -95,6 +108,92 @@ def list_arsenal(kind: str | None = None):
     if kind:
         args += ["--kind", kind]
     return _call(args)
+
+
+@router.get("/tools")
+def list_tools(refresh: bool = False):
+    """Return all cyber tools at Frugal Scout's disposal (native + Docker)
+    plus active executable arsenal modules and real Docker image readiness."""
+    now = time.monotonic()
+    cached = _tools_cache.get("payload")
+    if not refresh and cached is not None and (now - float(_tools_cache.get("ts") or 0.0)) < _TOOLS_CACHE_TTL_S:
+        return cached
+
+    docker_ok, docker_detail = sandbox_runner.docker_available()
+    arsenal_items = arsenal_registry.list_arsenal()
+
+    arsenal_by_id = {item["id"]: item for item in arsenal_items}
+    linked_by_tool: dict[str, list[str]] = {}
+    arsenal_out: list[dict] = []
+
+    for item in arsenal_items:
+        data = item.get("data") or {}
+        tool_ids: list[str] = []
+        if data.get("tool_id"):
+            tool_ids.append(str(data["tool_id"]))
+        for sec in data.get("secondary_tools") or []:
+            if sec and str(sec) not in tool_ids:
+                tool_ids.append(str(sec))
+        if item["kind"] == "chain":
+            for step in data.get("steps") or []:
+                sub = arsenal_by_id.get(step.get("item_id", ""))
+                sub_tid = (sub.get("data") or {}).get("tool_id") if sub else None
+                if sub_tid and str(sub_tid) not in tool_ids:
+                    tool_ids.append(str(sub_tid))
+        for tid in tool_ids:
+            linked_by_tool.setdefault(tid, []).append(item["id"])
+        arsenal_out.append({
+            "id": item["id"],
+            "kind": item["kind"],
+            "source": item["source"],
+            "version": item["version"],
+            "target_types": list(item.get("target_types") or []),
+            "angle_summary": item.get("angle_summary", ""),
+            "description": item.get("description", ""),
+            "tool_ids": tool_ids,
+        })
+
+    tools_out: list[dict] = []
+    for tool in tools_registry.list_tools(include_docker=True):
+        _exec_path, source = tool.resolve_executable()
+        image = DOCKER_TOOL_IMAGES.get(tool.id)
+        pull_cmd = f"docker pull {image}" if image else None
+        if tool.runtime == "native":
+            available = True
+            status_detail = "ready (native)"
+        elif not docker_ok:
+            available = False
+            status_detail = f"docker unavailable: {docker_detail}"
+        elif image:
+            img_ok, img_detail = sandbox_runner.image_available(image)
+            available = img_ok
+            status_detail = "ready" if img_ok else img_detail
+        else:
+            available = False
+            status_detail = "unknown docker image"
+        tools_out.append({
+            "id": tool.id,
+            "name": tool.name,
+            "category": tool.category,
+            "runtime": tool.runtime,
+            "description": tool.description,
+            "target_types": list(tool.target_types),
+            "source": source,
+            "image": image,
+            "available": available,
+            "status_detail": status_detail,
+            "pull_cmd": pull_cmd,
+            "linked_arsenal_ids": sorted(linked_by_tool.get(tool.id, [])),
+        })
+
+    payload = {
+        "docker": {"available": docker_ok, "detail": docker_detail},
+        "tools": tools_out,
+        "arsenal": arsenal_out,
+    }
+    _tools_cache["ts"] = now
+    _tools_cache["payload"] = payload
+    return payload
 
 
 @router.get("/arsenal/{item_id}")
@@ -212,6 +311,11 @@ def probe_once(target: str | None = None, item: str | None = None):
     clamped friction — which is a normal, informative outcome (surfaced to
     the operator as a result), not a call failure. tolerate_nonzero=True
     mirrors the fix already applied to /verify and /forge/upgrades/eval."""
+    if hunt.controller.is_active():
+        raise HTTPException(
+            status_code=409,
+            detail="Continuous hunt is active — stop the hunt before running a single pass.",
+        )
     args = ["probe", "once"]
     if target:
         args += ["--target", target]
@@ -229,10 +333,58 @@ def probe_once(target: str | None = None, item: str | None = None):
 
 @router.post("/probe/kill")
 def probe_kill():
-    """Stop the in-flight `probe once` pass, if any, and remove any sandbox
-    containers it spawned. Safe to call with nothing running — just a no-op
-    container sweep in that case."""
+    """Stop the in-flight `probe once` pass (or active continuous hunt), if
+    any, and remove any sandbox containers it spawned. Safe to call with
+    nothing running — just a no-op container sweep in that case."""
+    if hunt.controller.is_active():
+        return hunt.controller.stop()
     return kill_active_pass()
+
+
+@router.post("/probe/reset-breaker")
+def probe_reset_breaker():
+    """Reset the probe circuit breaker and return flattened probe status."""
+    state = probe_loop.reset_circuit_breaker(state_path=config.PROBE_STATE_FILE)
+    raw = _call(["probe", "status"])
+    open_upgrades = raw.get("open_upgrade_requests", []) if isinstance(raw, dict) else []
+    return {**state, "open_upgrade_requests": open_upgrades}
+
+
+class HuntStartRequest(BaseModel):
+    target: str | None = None
+    item: str | None = None
+    interval_s: int = 15
+    max_passes: int | None = None
+    reset_breaker: bool = False
+
+
+@router.get("/hunt/status")
+def hunt_status():
+    return hunt.controller.status()
+
+
+@router.post("/hunt/start")
+def hunt_start(body: HuntStartRequest | None = None):
+    req = body or HuntStartRequest()
+    try:
+        return hunt.controller.start(
+            target=req.target,
+            item=req.item,
+            interval_s=req.interval_s,
+            max_passes=req.max_passes,
+            reset_breaker=req.reset_breaker,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (ValueError, LookupError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/hunt/stop")
+def hunt_stop():
+    return hunt.controller.stop()
 
 
 @router.get("/probe/runs")
@@ -313,6 +465,11 @@ def _validate_hypothesis_target_fail_closed(target: str) -> None:
 @router.post("/hypotheses/{hypothesis_id}/run")
 def run_hypothesis(hypothesis_id: str):
     """Scope-check a stored hypothesis fail-closed and dispatch it into the Coordinator."""
+    if hunt.controller.is_active():
+        raise HTTPException(
+            status_code=409,
+            detail="Continuous hunt is active — stop the hunt before dispatching a single hypothesis.",
+        )
     if not _HYP_ID_RE.match(hypothesis_id):
         raise HTTPException(status_code=400, detail=f"Invalid hypothesis id: {hypothesis_id!r}")
 

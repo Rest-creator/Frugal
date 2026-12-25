@@ -42,6 +42,22 @@ export const api = {
     request(`/scout/target/verify/${encodeURIComponent(target)}`),
 
   listArsenal: () => request("/scout/arsenal"),
+  getTools: (refresh = false) => request(`/scout/tools${refresh ? "?refresh=true" : ""}`),
+
+  huntStatus: () => request("/scout/hunt/status"),
+  huntStart: (body: {
+    target?: string;
+    item?: string;
+    interval_s?: number;
+    max_passes?: number;
+    reset_breaker?: boolean;
+  }) =>
+    request("/scout/hunt/start", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  huntStop: () => request("/scout/hunt/stop", { method: "POST" }),
+  resetBreaker: () => request("/scout/probe/reset-breaker", { method: "POST" }),
 
   getIncidents: (params: Record<string, string | undefined> = {}) => {
     const qs = new URLSearchParams(

@@ -296,3 +296,59 @@ export interface HypothesisRunResponse {
     [key: string]: unknown;
   };
 }
+
+export interface CyberTool {
+  id: string;
+  name: string;
+  category: string;
+  runtime: "native" | "docker" | string;
+  description: string;
+  target_types: string[];
+  source: "live" | "reference" | string;
+  image: string | null;
+  available: boolean;
+  status_detail: string;
+  pull_cmd: string | null;
+  linked_arsenal_ids: string[];
+}
+
+export interface ArsenalToolItem {
+  id: string;
+  kind: "profile" | "probe" | "chain";
+  source: string;
+  version: string;
+  target_types: string[];
+  angle_summary: string;
+  description: string;
+  tool_ids: string[];
+}
+
+export interface ToolsCatalogResponse {
+  docker: { available: boolean; detail: string };
+  tools: CyberTool[];
+  arsenal: ArsenalToolItem[];
+}
+
+export type HuntState =
+  | "idle"
+  | "running_pass"
+  | "waiting_interval"
+  | "cooling_down"
+  | "stopping"
+  | "paused";
+
+export interface HuntStatus {
+  active: boolean;
+  state: HuntState;
+  target: string | null;
+  item: string | null;
+  interval_s: number;
+  max_passes: number | null;
+  passes_completed: number;
+  started_at: string | null;
+  next_pass_at: number | null;
+  last_item_id: string | null;
+  last_angle: string | null;
+  last_error: string | null;
+  stop_reason: string | null;
+}

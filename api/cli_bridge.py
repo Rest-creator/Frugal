@@ -52,6 +52,12 @@ _active_lock = threading.Lock()
 _active_proc: subprocess.Popen | None = None
 
 
+def is_pass_running() -> bool:
+    """Return True if a killable `probe once` subprocess is currently active."""
+    with _active_lock:
+        return _active_proc is not None and _active_proc.poll() is None
+
+
 def _sweep_sandbox_containers() -> int:
     """`docker rm -f` every live `frugal-sbx-*` container; returns how many."""
     try:

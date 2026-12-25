@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
-import type { ProbeStatus, ScopePolicy } from "../lib/types";
+import type { HuntStatus, ProbeStatus, ScopePolicy } from "../lib/types";
 import { StatusPill } from "./ui";
 import { SweepIndicator } from "./SweepIndicator";
 
 function formatElapsed(ms: number) {
-  const s = Math.floor(ms / 1000);
+  const s = Math.max(0, Math.floor(ms / 1000));
   const mm = String(Math.floor(s / 60)).padStart(2, "0");
   const ss = String(s % 60).padStart(2, "0");
   return `${mm}:${ss}`;
@@ -14,37 +14,60 @@ function formatElapsed(ms: number) {
 export function RunBar({
   passActive,
   passStartedAt,
+  huntStatus,
   refreshKey,
+  onResetBreaker,
+  onStopHunt,
 }: {
   passActive: boolean;
   passStartedAt: number | null;
+  huntStatus: HuntStatus | null;
   refreshKey: number;
+  onResetBreaker: () => void;
+  onStopHunt: () => void;
 }) {
   const [scope, setScope] = useState<ScopePolicy | null>(null);
   const [status, setStatus] = useState<ProbeStatus | null>(null);
   const [nowMs, setNowMs] = useState(0);
   const [copied, setCopied] = useState(false);
   const [killing, setKilling] = useState(false);
+  const [resetting, setResetting] = useState(false);
 
   useEffect(() => {
     api.getTarget().then((s) => setScope(s as ScopePolicy)).catch(() => {});
     api.probeStatus().then((s) => setStatus(s as ProbeStatus)).catch(() => {});
   }, [refreshKey]);
 
+  const isHunting = Boolean(huntStatus?.active);
+  const active = passActive || isHunting;
+
   useEffect(() => {
-    if (!passActive || passStartedAt === null) return;
+    if (!active) return;
+    const t0 = setTimeout(() => setNowMs(Date.now()), 0);
     const id = setInterval(() => {
       setNowMs(Date.now());
     }, 1000);
-    return () => clearInterval(id);
-  }, [passActive, passStartedAt]);
+    return () => {
+      clearTimeout(t0);
+      clearInterval(id);
+    };
+  }, [active]);
 
   const elapsedMs = passActive && passStartedAt !== null && nowMs >= passStartedAt ? nowMs - passStartedAt : 0;
+  const nextCountdownS =
+    huntStatus?.next_pass_at && nowMs > 0
+      ? Math.max(0, Math.ceil(huntStatus.next_pass_at - nowMs / 1000))
+      : null;
 
   const scopeConfigured = Boolean(
     scope && (scope.allowlisted_hosts.length || scope.allowlisted_cidrs.length || scope.allowlisted_urls.length),
   );
-  const target = status?.last_target || scope?.allowlisted_hosts[0] || scope?.allowlisted_urls[0] || null;
+  const target =
+    huntStatus?.target ||
+    status?.last_target ||
+    scope?.allowlisted_hosts[0] ||
+    scope?.allowlisted_urls[0] ||
+    null;
 
   function copyTarget() {
     if (!target) return;
@@ -56,11 +79,17 @@ export function RunBar({
 
   function killPass() {
     setKilling(true);
-    api.probeKill().finally(() => setKilling(false));
+    const action = isHunting ? Promise.resolve(onStopHunt()) : api.probeKill();
+    action.finally(() => setKilling(false));
+  }
+
+  function handleReset() {
+    setResetting(true);
+    Promise.resolve(onResetBreaker()).finally(() => setResetting(false));
   }
 
   return (
-    <div className="border-b border-line px-5 py-2 flex items-center gap-4 bg-surface/40">
+    <div className="border-b border-line px-5 py-2 flex flex-wrap items-center gap-3 bg-surface/40">
       <button
         onClick={copyTarget}
         disabled={!target}
@@ -86,28 +115,44 @@ export function RunBar({
       <StatusPill tone={status?.circuit_open ? "critical" : "muted"}>
         circuit breaker: {status?.circuit_open ? "tripped" : "nominal"}
       </StatusPill>
+      {status?.circuit_open ? (
+        <button
+          onClick={handleReset}
+          disabled={resetting}
+          className="px-2 py-0.5 rounded-sm border border-signal-dim text-signal hover:bg-signal/10 text-[11px] font-mono transition-colors disabled:opacity-50"
+        >
+          {resetting ? "Resetting…" : "Reset breaker"}
+        </button>
+      ) : null}
+      {isHunting ? (
+        <StatusPill tone="signal">
+          HUNTING · pass #{(huntStatus?.passes_completed ?? 0) + (huntStatus?.state === "running_pass" ? 1 : 0)}
+          {huntStatus?.state === "waiting_interval" && nextCountdownS !== null ? ` · next ${nextCountdownS}s` : ""}
+          {huntStatus?.state === "cooling_down" && nextCountdownS !== null ? ` · cooldown ${nextCountdownS}s` : ""}
+        </StatusPill>
+      ) : null}
       <span className="text-ink-faint text-[11.5px] font-mono">
         {status?.pass_count ?? 0} passes run
       </span>
       <div className="ml-auto flex items-center gap-3">
-        {passActive ? (
+        {passActive && !isHunting ? (
           <span className="font-mono text-[11.5px] text-signal">elapsed {formatElapsed(elapsedMs)}</span>
         ) : null}
         <span className="text-[11.5px] font-mono text-ink-dim">
-          {passActive ? "pass in flight" : "idle"}
+          {isHunting ? huntStatus?.state.replace("_", " ") : passActive ? "pass in flight" : "idle"}
         </span>
-        <SweepIndicator active={passActive} size={22} />
+        <SweepIndicator active={active} size={22} />
         <button
           onClick={killPass}
-          disabled={!passActive || killing}
-          title={passActive ? "Stop the in-flight pass and remove its sandbox containers" : "No pass in flight"}
+          disabled={!active || killing}
+          title={active ? "Stop the active hunt/pass and remove its sandbox containers" : "No pass in flight"}
           className={`px-2.5 py-1 rounded-sm border text-[11px] font-mono transition-colors ${
-            passActive && !killing
+            active && !killing
               ? "border-critical-dim text-critical hover:bg-critical/10"
               : "border-critical-dim text-critical opacity-50 cursor-not-allowed"
           }`}
         >
-          {killing ? "Killing…" : "Kill switch"}
+          {killing ? "Stopping…" : "Kill switch"}
         </button>
       </div>
     </div>
