@@ -178,19 +178,19 @@ export default function App() {
     }
   }
 
-  async function handleResetBreaker() {
+  async function handleResetBreaker(target?: string) {
     setExternalPassError(null);
     try {
-      await api.resetBreaker();
+      await api.resetBreaker(target);
       setRunBarRefresh((n) => n + 1);
     } catch (e) {
       setExternalPassError(e instanceof ApiError ? e.message : "Failed to reset circuit breaker.");
     }
   }
 
-  async function handleStopHunt() {
+  async function handleStopHunt(target?: string) {
     try {
-      const res = (await api.huntStop()) as { status: HuntStatus };
+      const res = (await api.huntStop(target)) as { status: HuntStatus };
       if (res?.status) setHuntStatus(res.status);
     } catch (e) {
       setExternalPassError(e instanceof ApiError ? e.message : "Failed to stop hunt.");
@@ -366,6 +366,7 @@ export default function App() {
               <CockpitView
                 passActive={passActive}
                 huntStatus={huntStatus}
+                scopeRefreshKey={runBarRefresh}
                 arsenalItems={toolsCatalog?.arsenal ?? []}
                 externalError={externalPassError}
                 onPassActiveChange={(active) => {
@@ -380,6 +381,7 @@ export default function App() {
                 }}
                 onFireArsenalItem={handleFireArsenalItem}
                 onResetBreaker={handleResetBreaker}
+                onStopHunt={handleStopHunt}
                 onOpenTools={() => setTab("tools")}
                 lastEvent={lastIncident}
                 liveToolEvents={toolEvents}

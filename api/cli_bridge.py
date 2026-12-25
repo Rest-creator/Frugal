@@ -44,18 +44,20 @@ class CliKilled(RuntimeError):
     """Raised when the tracked CLI subprocess was stopped via kill_active_pass()."""
 
 
-# Single-slot registry: Frugal is a single-operator tool whose probe passes
-# run strictly one at a time (the web UI disables "Run pass" while one is in
-# flight), so "kill the active pass" never needs to disambiguate between
-# concurrent runs — there is at most one Popen tracked at a time.
+# Multi-slot registry keyed by `slot_key` (typically the normalized target URL)
+# so concurrent multi-system hunts can track and kill individual target passes
+# independently, while `kill_active_pass()` with no key stops everything.
 _active_lock = threading.Lock()
-_active_proc: subprocess.Popen | None = None
+_active_procs: dict[str, subprocess.Popen] = {}
 
 
-def is_pass_running() -> bool:
-    """Return True if a killable `probe once` subprocess is currently active."""
+def is_pass_running(slot_key: str | None = None) -> bool:
+    """Return True if a killable `probe once` subprocess is active (globally or for `slot_key`)."""
     with _active_lock:
-        return _active_proc is not None and _active_proc.poll() is None
+        if slot_key is not None:
+            proc = _active_procs.get(slot_key)
+            return proc is not None and proc.poll() is None
+        return any(proc.poll() is None for proc in _active_procs.values())
 
 
 def _sweep_sandbox_containers() -> int:
@@ -77,15 +79,9 @@ def _sweep_sandbox_containers() -> int:
     return len(ids)
 
 
-def kill_active_pass() -> dict:
-    """Stop the in-flight `probe once` CLI subprocess (if any) and remove any
-    sandbox containers it spawned. Returns a small status dict; never raises."""
-    with _active_lock:
-        proc = _active_proc
-    if proc is None or proc.poll() is not None:
-        containers_removed = _sweep_sandbox_containers()
-        return {"ok": True, "was_running": False, "containers_removed": containers_removed}
-
+def _terminate_proc_group(proc: subprocess.Popen) -> None:
+    if proc.poll() is not None:
+        return
     try:
         os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
     except (ProcessLookupError, PermissionError, OSError):
@@ -102,15 +98,45 @@ def kill_active_pass() -> dict:
         except subprocess.TimeoutExpired:
             pass
 
-    containers_removed = _sweep_sandbox_containers()
-    return {"ok": True, "was_running": True, "containers_removed": containers_removed}
+
+def kill_active_pass(slot_key: str | None = None) -> dict:
+    """Stop in-flight `probe once` subprocess(es).
+
+    When `slot_key` is provided, only that target's process group is signaled
+    so other concurrent hunts keep running undisturbed. When `slot_key` is
+    `None`, all active process groups are stopped and any lingering
+    `frugal-sbx-*` containers are swept.
+    """
+    with _active_lock:
+        if slot_key is not None:
+            proc = _active_procs.get(slot_key)
+            targets = [proc] if proc is not None else []
+        else:
+            targets = list(_active_procs.values())
+
+    live = [p for p in targets if p.poll() is None]
+    for proc in live:
+        _terminate_proc_group(proc)
+
+    containers_removed = _sweep_sandbox_containers() if slot_key is None else 0
+    return {
+        "ok": True,
+        "was_running": bool(live),
+        "stopped_count": len(live),
+        "containers_removed": containers_removed,
+    }
 
 
-def run_cli_killable(args: list[str], *, timeout: float = 120.0, tolerate_nonzero: bool = False) -> Any:
-    """Like `run_cli`, but tracks the subprocess so `kill_active_pass()` can
-    stop it mid-flight. Use only for long-running, genuinely cancellable
-    commands (`probe once`) — short reads have no reason to pay the extra
-    process-group bookkeeping.
+def run_cli_killable(
+    args: list[str],
+    *,
+    timeout: float = 120.0,
+    tolerate_nonzero: bool = False,
+    slot_key: str = "default",
+) -> Any:
+    """Like `run_cli`, but tracks the subprocess under `slot_key` so
+    `kill_active_pass(slot_key)` (or global `kill_active_pass()`) can stop it
+    mid-flight.
 
     Raises `CliKilled` if the process was stopped via `kill_active_pass()`
     rather than finishing on its own, so the caller can report a clean
@@ -120,7 +146,6 @@ def run_cli_killable(args: list[str], *, timeout: float = 120.0, tolerate_nonzer
     if "--json" not in full_args:
         full_args.append("--json")
 
-    global _active_proc
     proc = subprocess.Popen(
         [FRUGAL_BIN, *full_args],
         cwd=ROOT,
@@ -130,7 +155,7 @@ def run_cli_killable(args: list[str], *, timeout: float = 120.0, tolerate_nonzer
         start_new_session=True,  # own process group, so a kill can take the whole tree
     )
     with _active_lock:
-        _active_proc = proc
+        _active_procs[slot_key] = proc
 
     killed = False
     try:
@@ -142,8 +167,8 @@ def run_cli_killable(args: list[str], *, timeout: float = 120.0, tolerate_nonzer
             raise CliError(124, stdout, stderr or f"timed out after {timeout}s")
     finally:
         with _active_lock:
-            if _active_proc is proc:
-                _active_proc = None
+            if _active_procs.get(slot_key) is proc:
+                _active_procs.pop(slot_key, None)
 
     # A negative returncode means the process group was signaled (our kill switch).
     if proc.returncode is not None and proc.returncode < 0:

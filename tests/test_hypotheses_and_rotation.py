@@ -281,6 +281,7 @@ def test_scout_hypothesis_routes_generate_and_fail_closed_dispatch(tmp_path: Pat
         mock_cli.assert_called_once_with(
             ["probe", "once", "--target", "https://app.example.test/login", "--item", "web-baseline-headers"],
             tolerate_nonzero=True,
+            slot_key="https://app.example.test/login",
         )
         assert orig_find(hyp_id, paths["hypotheses_path"])["status"] == "completed"
         assert len(tail_jsonl(runs_path, limit=10)) == 1

@@ -324,10 +324,11 @@ def probe_once(target: str | None = None, item: str | None = None):
     clamped friction — which is a normal, informative outcome (surfaced to
     the operator as a result), not a call failure. tolerate_nonzero=True
     mirrors the fix already applied to /verify and /forge/upgrades/eval."""
-    if hunt.controller.is_active():
+    resolved_slot = probe_loop.normalize_probe_target(target) if target else "default"
+    if hunt.controller.is_active(target if target else None):
         raise HTTPException(
             status_code=409,
-            detail="Continuous hunt is active — stop the hunt before running a single pass.",
+            detail=f"Continuous hunt is already active for {target or 'this target'} — stop it before running a single pass.",
         )
     args = ["probe", "once"]
     if target:
@@ -335,7 +336,7 @@ def probe_once(target: str | None = None, item: str | None = None):
     if item:
         args += ["--item", item]
     try:
-        outcome = run_cli_killable(args, tolerate_nonzero=True)
+        outcome = run_cli_killable(args, tolerate_nonzero=True, slot_key=resolved_slot)
     except CliKilled:
         outcome = {"ok": False, "killed": True, "error": "Pass stopped via kill switch."}
     except CliError as exc:
@@ -346,8 +347,8 @@ def probe_once(target: str | None = None, item: str | None = None):
 
 @router.post("/probe/kill")
 def probe_kill():
-    """Stop the in-flight `probe once` pass (or active continuous hunt), if
-    any, and remove any sandbox containers it spawned. Safe to call with
+    """Stop all in-flight `probe once` passes (and active continuous hunts),
+    if any, and remove any sandbox containers they spawned. Safe to call with
     nothing running — just a no-op container sweep in that case."""
     if hunt.controller.is_active():
         return hunt.controller.stop()
@@ -355,9 +356,10 @@ def probe_kill():
 
 
 @router.post("/probe/reset-breaker")
-def probe_reset_breaker():
-    """Reset the probe circuit breaker and return flattened probe status."""
-    state = probe_loop.reset_circuit_breaker(state_path=config.PROBE_STATE_FILE)
+def probe_reset_breaker(target: str | None = None):
+    """Reset the probe circuit breaker (for one target or globally) and return
+    flattened probe status."""
+    state = hunt.controller.reset_breaker(target=target)
     raw = _call(["probe", "status"])
     open_upgrades = raw.get("open_upgrade_requests", []) if isinstance(raw, dict) else []
     return {**state, "open_upgrade_requests": open_upgrades}
@@ -365,6 +367,8 @@ def probe_reset_breaker():
 
 class HuntStartRequest(BaseModel):
     target: str | None = None
+    targets: list[str] | None = None
+    all_targets: bool = False
     item: str | None = None
     interval_s: int = 15
     max_passes: int | None = None
@@ -382,6 +386,8 @@ def hunt_start(body: HuntStartRequest | None = None):
     try:
         return hunt.controller.start(
             target=req.target,
+            targets=req.targets,
+            all_targets=req.all_targets,
             item=req.item,
             interval_s=req.interval_s,
             max_passes=req.max_passes,
@@ -396,8 +402,8 @@ def hunt_start(body: HuntStartRequest | None = None):
 
 
 @router.post("/hunt/stop")
-def hunt_stop():
-    return hunt.controller.stop()
+def hunt_stop(target: str | None = None):
+    return hunt.controller.stop(target=target)
 
 
 @router.get("/probe/runs")
@@ -478,11 +484,6 @@ def _validate_hypothesis_target_fail_closed(target: str) -> None:
 @router.post("/hypotheses/{hypothesis_id}/run")
 def run_hypothesis(hypothesis_id: str):
     """Scope-check a stored hypothesis fail-closed and dispatch it into the Coordinator."""
-    if hunt.controller.is_active():
-        raise HTTPException(
-            status_code=409,
-            detail="Continuous hunt is active — stop the hunt before dispatching a single hypothesis.",
-        )
     if not _HYP_ID_RE.match(hypothesis_id):
         raise HTTPException(status_code=400, detail=f"Invalid hypothesis id: {hypothesis_id!r}")
 
@@ -501,6 +502,12 @@ def run_hypothesis(hypothesis_id: str):
 
     _validate_hypothesis_target_fail_closed(target)
 
+    if hunt.controller.is_active(target):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Continuous hunt is active for {target} — stop it before dispatching a single hypothesis.",
+        )
+
     dispatched_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     hypotheses_mod.update_hypothesis_status(
         hypothesis_id,
@@ -510,7 +517,11 @@ def run_hypothesis(hypothesis_id: str):
 
     args = ["probe", "once", "--target", target, "--item", item_id]
     try:
-        outcome = run_cli_killable(args, tolerate_nonzero=True)
+        outcome = run_cli_killable(
+            args,
+            tolerate_nonzero=True,
+            slot_key=probe_loop.normalize_probe_target(target),
+        )
     except CliKilled:
         outcome = {"ok": False, "killed": True, "error": "Pass stopped via kill switch."}
     except CliError as exc:

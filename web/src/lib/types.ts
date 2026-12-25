@@ -341,7 +341,7 @@ export type HuntState =
   | "stopping"
   | "paused";
 
-export interface HuntStatus {
+export interface TargetHuntRecord {
   active: boolean;
   state: HuntState;
   target: string | null;
@@ -355,4 +355,11 @@ export interface HuntStatus {
   last_angle: string | null;
   last_error: string | null;
   stop_reason: string | null;
+  circuit_open?: boolean;
+  circuit_reason?: string | null;
+}
+
+export interface HuntStatus extends TargetHuntRecord {
+  active_count?: number;
+  hunts?: TargetHuntRecord[];
 }

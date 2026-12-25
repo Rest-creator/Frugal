@@ -1,15 +1,20 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api, ApiError } from "../lib/api";
 import type {
   ArsenalToolItem,
   HuntStatus,
   ProbeRunRecord,
   ProbeStatus,
+  ScopePolicy,
+  TargetHuntRecord,
   ToolEvent,
   WsEvent,
 } from "../lib/types";
 import { Button, EmptyState, KeyValue, Panel, StatusPill, TextInput } from "../components/ui";
 import { ToolCoordinator } from "../components/ToolTerminal";
+
+const ALL_VALUE = "__all__";
+const CUSTOM_VALUE = "__custom__";
 
 function timeAgo(ts: number) {
   const s = Math.max(0, Math.round(Date.now() / 1000 - ts));
@@ -18,15 +23,42 @@ function timeAgo(ts: number) {
   return `${Math.round(s / 3600)}h ago`;
 }
 
+function normalizeAuthorizedTargets(policy: ScopePolicy | null): string[] {
+  if (!policy) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const push = (raw: string) => {
+    const clean = raw.trim().replace(/\/+$/, "");
+    if (!clean) return;
+    const norm = clean.includes("://") ? clean : `https://${clean.toLowerCase()}`;
+    if (!seen.has(norm)) {
+      seen.add(norm);
+      out.push(norm);
+    }
+  };
+  for (const h of policy.allowlisted_hosts ?? []) push(h);
+  for (const u of policy.allowlisted_urls ?? []) push(u);
+  return out;
+}
+
+function huntTone(rec: TargetHuntRecord): "signal" | "verify" | "critical" | "muted" {
+  if (rec.circuit_open || rec.state === "paused") return "critical";
+  if (rec.active) return "signal";
+  if (rec.passes_completed > 0) return "verify";
+  return "muted";
+}
+
 export function CockpitView({
   passActive,
   huntStatus,
+  scopeRefreshKey,
   arsenalItems,
   externalError,
   onPassActiveChange,
   onHuntChange,
   onFireArsenalItem,
   onResetBreaker,
+  onStopHunt,
   onOpenTools,
   lastEvent,
   liveToolEvents,
@@ -34,20 +66,24 @@ export function CockpitView({
 }: {
   passActive?: boolean;
   huntStatus: HuntStatus | null;
+  scopeRefreshKey: number;
   arsenalItems: ArsenalToolItem[];
   externalError?: string | null;
   onPassActiveChange: (active: boolean) => void;
   onHuntChange: (next: HuntStatus) => void;
   onFireArsenalItem: (itemId: string, target?: string) => void;
-  onResetBreaker: () => void;
+  onResetBreaker: (target?: string) => void;
+  onStopHunt: (target?: string) => void;
   onOpenTools: () => void;
   lastEvent: WsEvent | null;
   liveToolEvents: ToolEvent[];
   onClearToolEvents: () => void;
 }) {
   const [status, setStatus] = useState<ProbeStatus | null>(null);
+  const [scope, setScope] = useState<ScopePolicy | null>(null);
   const [runs, setRuns] = useState<ProbeRunRecord[]>([]);
-  const [target, setTarget] = useState("");
+  const [selection, setSelection] = useState<string>("");
+  const [customTarget, setCustomTarget] = useState("");
   const [selectedItem, setSelectedItem] = useState<string>("");
   const [intervalS, setIntervalS] = useState<number>(15);
   const [running, setRunning] = useState(false);
@@ -55,8 +91,22 @@ export function CockpitView({
   const [error, setError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(0);
 
-  const isHunting = Boolean(huntStatus?.active);
-  const busy = Boolean(running || passActive || isHunting);
+  const authorizedTargets = useMemo(() => normalizeAuthorizedTargets(scope), [scope]);
+  const effectiveSelection =
+    selection ||
+    (authorizedTargets.length > 0 ? authorizedTargets[0] : CUSTOM_VALUE);
+  const isAllSelected = effectiveSelection === ALL_VALUE;
+  const isCustomSelected = effectiveSelection === CUSTOM_VALUE;
+  const singleTarget = isCustomSelected
+    ? customTarget.trim()
+    : isAllSelected
+      ? ""
+      : effectiveSelection;
+
+  const hunts = useMemo(() => huntStatus?.hunts ?? [], [huntStatus]);
+  const activeHunts = useMemo(() => hunts.filter((h) => h.active), [hunts]);
+  const anyHunting = Boolean(huntStatus?.active);
+  const selectedIsHunting = !isAllSelected && activeHunts.some((h) => h.target === singleTarget);
 
   const refresh = () => {
     api.probeStatus().then((s) => setStatus(s as ProbeStatus)).catch(() => {});
@@ -65,31 +115,30 @@ export function CockpitView({
 
   useEffect(refresh, []);
   useEffect(() => {
+    api.getTarget().then((s) => setScope(s as ScopePolicy)).catch(() => {});
+  }, [scopeRefreshKey]);
+  useEffect(() => {
     if (lastEvent?.type === "probe_run") refresh();
   }, [lastEvent]);
 
   useEffect(() => {
-    if (!isHunting) return;
+    if (!anyHunting) return;
     const t0 = setTimeout(() => setNowMs(Date.now()), 0);
     const id = setInterval(() => setNowMs(Date.now()), 1000);
     return () => {
       clearTimeout(t0);
       clearInterval(id);
     };
-  }, [isHunting]);
-
-  const countdownS =
-    huntStatus?.next_pass_at && nowMs > 0
-      ? Math.max(0, Math.ceil(huntStatus.next_pass_at - nowMs / 1000))
-      : null;
+  }, [anyHunting]);
 
   async function runPass() {
+    if (isAllSelected) return;
     onClearToolEvents();
     setRunning(true);
     onPassActiveChange(true);
     setError(null);
     try {
-      const outcome = (await api.probeOnce(target || undefined, selectedItem || undefined)) as {
+      const outcome = (await api.probeOnce(singleTarget || undefined, selectedItem || undefined)) as {
         killed?: boolean;
         error?: string | null;
       };
@@ -104,15 +153,13 @@ export function CockpitView({
   }
 
   async function startHunt() {
-    onClearToolEvents();
     setHuntBusy(true);
     setError(null);
     try {
-      const next = (await api.huntStart({
-        target: target || undefined,
-        item: selectedItem || undefined,
-        interval_s: intervalS,
-      })) as HuntStatus;
+      const body = isAllSelected
+        ? { all_targets: true, item: selectedItem || undefined, interval_s: intervalS }
+        : { target: singleTarget || undefined, item: selectedItem || undefined, interval_s: intervalS };
+      const next = (await api.huntStart(body)) as HuntStatus;
       onHuntChange(next);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "Failed to start continuous hunt.");
@@ -121,15 +168,12 @@ export function CockpitView({
     }
   }
 
-  async function stopHunt() {
+  async function stopAllHunts() {
     setHuntBusy(true);
     setError(null);
     try {
-      const res = (await api.huntStop()) as { status: HuntStatus };
-      if (res?.status) onHuntChange(res.status);
+      await Promise.resolve(onStopHunt());
       refresh();
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : "Failed to stop continuous hunt.");
     } finally {
       setHuntBusy(false);
     }
@@ -137,9 +181,27 @@ export function CockpitView({
 
   return (
     <div className="flex flex-col gap-4">
-      <ToolCoordinator events={liveToolEvents} target={target || huntStatus?.target || status?.last_target} />
+      <ToolCoordinator
+        events={liveToolEvents}
+        target={
+          isAllSelected
+            ? `${authorizedTargets.length} authorized systems`
+            : singleTarget || huntStatus?.target || status?.last_target
+        }
+      />
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <Panel>
+          <div className="text-ink-dim text-[11.5px] mb-1">Active hunts</div>
+          <div className="font-mono text-xl text-ink">
+            {activeHunts.length}{" "}
+            <span className="text-[12px] text-ink-faint">/ {authorizedTargets.length || 1}</span>
+          </div>
+        </Panel>
+        <Panel>
+          <div className="text-ink-dim text-[11.5px] mb-1">Passes run</div>
+          <div className="font-mono text-xl text-ink">{status?.pass_count ?? "—"}</div>
+        </Panel>
         <Panel>
           <div className="text-ink-dim text-[11.5px] mb-1">Circuit breaker</div>
           <div className="flex items-center gap-2">
@@ -148,21 +210,13 @@ export function CockpitView({
             </StatusPill>
             {status?.circuit_open ? (
               <button
-                onClick={onResetBreaker}
+                onClick={() => onResetBreaker()}
                 className="font-mono text-[11px] text-signal hover:underline"
               >
                 reset
               </button>
             ) : null}
           </div>
-        </Panel>
-        <Panel>
-          <div className="text-ink-dim text-[11.5px] mb-1">Passes run</div>
-          <div className="font-mono text-xl text-ink">{status?.pass_count ?? "—"}</div>
-        </Panel>
-        <Panel>
-          <div className="text-ink-dim text-[11.5px] mb-1">Last target</div>
-          <div className="font-mono text-[12.5px] text-ink truncate">{status?.last_target ?? "—"}</div>
         </Panel>
         <Panel>
           <div className="text-ink-dim text-[11.5px] mb-1">Last pass</div>
@@ -173,22 +227,39 @@ export function CockpitView({
       <Panel
         title="Offensive mission control · continuous white-hat hunt"
         action={
-          <StatusPill tone={isHunting ? "signal" : huntStatus?.state === "paused" ? "critical" : "muted"}>
-            {isHunting ? `active · ${huntStatus?.state.replace("_", " ")}` : huntStatus?.state ?? "idle"}
+          <StatusPill tone={anyHunting ? "signal" : huntStatus?.state === "paused" ? "critical" : "muted"}>
+            {anyHunting
+              ? `active · ${activeHunts.length} system${activeHunts.length === 1 ? "" : "s"}`
+              : huntStatus?.state ?? "idle"}
           </StatusPill>
         }
       >
-        <div className="grid grid-cols-1 md:grid-cols-[1fr_240px_110px] gap-2 mb-3">
-          <TextInput
-            value={target}
-            onChange={(e) => setTarget(e.target.value)}
-            placeholder="https://target (defaults to scope.json)"
-            disabled={isHunting}
-          />
+        <div className="grid grid-cols-1 md:grid-cols-[1fr_240px_110px] gap-2 mb-2">
+          <select
+            value={effectiveSelection}
+            onChange={(e) => setSelection(e.target.value)}
+            className="rounded-sm border border-line-strong bg-bg px-2.5 py-1.5 text-[12px] font-mono text-ink focus:border-signal-dim"
+            aria-label="Authorized target"
+          >
+            {authorizedTargets.length > 1 ? (
+              <option value={ALL_VALUE}>
+                All authorized systems ({authorizedTargets.length} targets)
+              </option>
+            ) : null}
+            {authorizedTargets.map((t) => {
+              const runningHere = activeHunts.some((h) => h.target === t);
+              return (
+                <option key={t} value={t}>
+                  {t}
+                  {runningHere ? " (hunting)" : ""}
+                </option>
+              );
+            })}
+            <option value={CUSTOM_VALUE}>Custom URL / path…</option>
+          </select>
           <select
             value={selectedItem}
             onChange={(e) => setSelectedItem(e.target.value)}
-            disabled={isHunting}
             className="rounded-sm border border-line-strong bg-bg px-2.5 py-1.5 text-[12px] font-mono text-ink focus:border-signal-dim"
             aria-label="Arsenal selection"
           >
@@ -202,7 +273,6 @@ export function CockpitView({
           <select
             value={intervalS}
             onChange={(e) => setIntervalS(Number(e.target.value))}
-            disabled={isHunting}
             className="rounded-sm border border-line-strong bg-bg px-2.5 py-1.5 text-[12px] font-mono text-ink focus:border-signal-dim"
             aria-label="Hunt interval"
           >
@@ -213,49 +283,111 @@ export function CockpitView({
           </select>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {isHunting ? (
-            <Button variant="danger" onClick={stopHunt} disabled={huntBusy}>
-              {huntBusy ? "Stopping…" : "Stop hunt"}
-            </Button>
-          ) : (
-            <Button variant="primary" onClick={startHunt} disabled={busy || huntBusy}>
-              {huntBusy ? "Starting…" : "Start continuous hunt"}
-            </Button>
-          )}
-          <Button onClick={runPass} disabled={busy || huntBusy}>
+        {isCustomSelected ? (
+          <div className="mb-2">
+            <TextInput
+              value={customTarget}
+              onChange={(e) => setCustomTarget(e.target.value)}
+              placeholder="https://authorized.example.com"
+            />
+          </div>
+        ) : null}
+
+        <div className="flex flex-wrap items-center gap-2 mt-2">
+          <Button
+            variant="primary"
+            onClick={startHunt}
+            disabled={huntBusy || selectedIsHunting || (isCustomSelected && !customTarget.trim())}
+          >
+            {huntBusy
+              ? "Starting…"
+              : isAllSelected
+                ? `Hunt all ${authorizedTargets.length} systems`
+                : selectedIsHunting
+                  ? "Already hunting"
+                  : "Start continuous hunt"}
+          </Button>
+          <Button
+            onClick={runPass}
+            disabled={running || passActive || huntBusy || isAllSelected || selectedIsHunting}
+          >
             {running || passActive ? "Running…" : "Run 1 pass"}
           </Button>
-          {isHunting ? (
-            <span className="font-mono text-[11.5px] text-ink-dim ml-2">
-              {huntStatus?.state === "running_pass"
-                ? `Executing pass #${(huntStatus.passes_completed ?? 0) + 1} against ${huntStatus.target}`
-                : huntStatus?.state === "waiting_interval" && countdownS !== null
-                  ? `Next rotating pass in ${countdownS}s (${huntStatus.passes_completed} completed)`
-                  : huntStatus?.state === "cooling_down" && countdownS !== null
-                    ? `Circuit breaker cooling down — recovery probe in ${countdownS}s`
-                    : huntStatus?.state}
-              {huntStatus?.last_angle ? ` · last angle: ${huntStatus.last_angle}` : ""}
-            </span>
+          {activeHunts.length > 0 ? (
+            <Button variant="danger" onClick={stopAllHunts} disabled={huntBusy}>
+              {activeHunts.length > 1 ? `Stop all (${activeHunts.length})` : "Stop hunt"}
+            </Button>
           ) : null}
         </div>
+
+        {hunts.length > 0 ? (
+          <div className="mt-4 border border-line rounded-sm divide-y divide-line/60 bg-bg/50">
+            {hunts.map((rec) => {
+              const cdS =
+                rec.next_pass_at && nowMs > 0
+                  ? Math.max(0, Math.ceil(rec.next_pass_at - nowMs / 1000))
+                  : null;
+              const statusText =
+                rec.state === "running_pass"
+                  ? "running pass"
+                  : rec.state === "waiting_interval" && cdS !== null
+                    ? `next ${cdS}s`
+                    : rec.state === "cooling_down" && cdS !== null
+                      ? `cooldown ${cdS}s`
+                      : rec.state;
+              return (
+                <div
+                  key={rec.target ?? "default"}
+                  className="px-3 py-2 flex flex-wrap items-center gap-2.5 text-[12px]"
+                >
+                  <StatusPill tone={huntTone(rec)}>{statusText}</StatusPill>
+                  <span className="font-mono text-ink truncate min-w-[180px] flex-1">
+                    {rec.target}
+                  </span>
+                  <span className="font-mono text-[11px] text-ink-dim">
+                    {rec.passes_completed} pass{rec.passes_completed === 1 ? "" : "es"}
+                  </span>
+                  {rec.last_item_id ? (
+                    <span className="font-mono text-[11px] text-signal truncate max-w-[180px]">
+                      {rec.last_item_id}
+                    </span>
+                  ) : null}
+                  {rec.last_angle ? (
+                    <span className="font-mono text-[11px] text-ink-faint">{rec.last_angle}</span>
+                  ) : null}
+                  {rec.circuit_open || rec.state === "paused" ? (
+                    <button
+                      onClick={() => onResetBreaker(rec.target ?? undefined)}
+                      className="font-mono text-[11px] px-2 py-0.5 rounded-sm border border-signal-dim text-signal hover:bg-signal/10"
+                    >
+                      Reset breaker
+                    </button>
+                  ) : null}
+                  {rec.active ? (
+                    <button
+                      onClick={() => onStopHunt(rec.target ?? undefined)}
+                      className="font-mono text-[11px] px-2 py-0.5 rounded-sm border border-critical-dim text-critical hover:bg-critical/10"
+                    >
+                      Stop
+                    </button>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
 
         {status?.circuit_open ? (
           <div className="mt-3 border border-critical-dim/60 bg-critical/5 rounded-sm px-3 py-2 flex items-center justify-between gap-3">
             <span className="font-mono text-[11.5px] text-critical">
               Circuit breaker OPEN: {status.circuit_reason ?? "target health threshold exceeded"}
             </span>
-            <Button variant="primary" onClick={onResetBreaker}>
+            <Button variant="primary" onClick={() => onResetBreaker()}>
               Reset circuit breaker
             </Button>
           </div>
         ) : null}
 
-        {huntStatus?.stop_reason && !isHunting ? (
-          <p className="text-ink-dim font-mono text-[11.5px] mt-2">
-            Last hunt stopped: {huntStatus.stop_reason}
-          </p>
-        ) : null}
         {error || externalError ? (
           <p className="text-critical text-[12px] mt-2 font-mono">{error || externalError}</p>
         ) : null}
@@ -300,8 +432,8 @@ export function CockpitView({
                       {item.target_types.join(", ")}
                     </span>
                     <button
-                      disabled={busy}
-                      onClick={() => onFireArsenalItem(item.id, target || undefined)}
+                      disabled={running || passActive || isAllSelected || selectedIsHunting}
+                      onClick={() => onFireArsenalItem(item.id, singleTarget || undefined)}
                       className="font-mono text-[11px] px-2 py-0.5 rounded-sm border border-signal-dim text-signal hover:bg-signal/10 disabled:opacity-40 disabled:cursor-not-allowed"
                     >
                       Fire

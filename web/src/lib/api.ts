@@ -47,6 +47,8 @@ export const api = {
   huntStatus: () => request("/scout/hunt/status"),
   huntStart: (body: {
     target?: string;
+    targets?: string[];
+    all_targets?: boolean;
     item?: string;
     interval_s?: number;
     max_passes?: number;
@@ -56,8 +58,14 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  huntStop: () => request("/scout/hunt/stop", { method: "POST" }),
-  resetBreaker: () => request("/scout/probe/reset-breaker", { method: "POST" }),
+  huntStop: (target?: string) =>
+    request(`/scout/hunt/stop${target ? `?target=${encodeURIComponent(target)}` : ""}`, {
+      method: "POST",
+    }),
+  resetBreaker: (target?: string) =>
+    request(`/scout/probe/reset-breaker${target ? `?target=${encodeURIComponent(target)}` : ""}`, {
+      method: "POST",
+    }),
 
   getIncidents: (params: Record<string, string | undefined> = {}) => {
     const qs = new URLSearchParams(

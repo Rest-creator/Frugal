@@ -10,9 +10,13 @@ severity (`critical` -> `info`).
 """
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import hashlib
 import json
+import os
 import sys
+import threading
 import time
 from pathlib import Path
 from urllib.parse import urlparse
@@ -125,10 +129,37 @@ def _load_ledger(ledger_path: Path = config.INCIDENTS_LEDGER_FILE) -> list[dict]
     return records
 
 
+_LEDGER_LOCKS_GUARD = threading.Lock()
+_LEDGER_LOCKS: dict[str, threading.Lock] = {}
+
+
+@contextlib.contextmanager
+def _ledger_lock(ledger_path: Path):
+    """Serialize read-modify-write mutations across threads and subprocesses."""
+    ledger_path.parent.mkdir(parents=True, exist_ok=True)
+    key = str(ledger_path.resolve())
+    with _LEDGER_LOCKS_GUARD:
+        tlock = _LEDGER_LOCKS.get(key)
+        if tlock is None:
+            tlock = threading.Lock()
+            _LEDGER_LOCKS[key] = tlock
+    lock_path = ledger_path.with_name(f"{ledger_path.name}.lock")
+    with tlock:
+        with lock_path.open("a+b") as lock_fh:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+
+
 def _write_ledger(records: list[dict], ledger_path: Path = config.INCIDENTS_LEDGER_FILE) -> None:
     ledger_path.parent.mkdir(parents=True, exist_ok=True)
     lines = [json.dumps(rec, sort_keys=False) for rec in records]
-    ledger_path.write_text("\n".join(lines) + ("\n" if lines else ""))
+    payload = "\n".join(lines) + ("\n" if lines else "")
+    tmp_path = ledger_path.with_name(f"{ledger_path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp_path.write_text(payload, encoding="utf-8")
+    os.replace(tmp_path, ledger_path)
 
 
 def _sort_incidents(records: list[dict]) -> list[dict]:
@@ -191,11 +222,12 @@ def _compact_records(records: list[dict]) -> list[dict]:
 
 def compact_ledger(ledger_path: Path = config.INCIDENTS_LEDGER_FILE) -> int:
     """Compact legacy per-route duplicate entries in `incidents.jsonl` in place."""
-    raw = _load_ledger(ledger_path)
-    compacted = _compact_records(raw)
-    if len(compacted) != len(raw):
-        _write_ledger(compacted, ledger_path=ledger_path)
-    return len(compacted)
+    with _ledger_lock(ledger_path):
+        raw = _load_ledger(ledger_path)
+        compacted = _compact_records(raw)
+        if len(compacted) != len(raw):
+            _write_ledger(compacted, ledger_path=ledger_path)
+        return len(compacted)
 
 
 def record_incidents(
@@ -207,90 +239,91 @@ def record_incidents(
 ) -> dict:
     """Upsert findings deduplicated by `(target, rule_id/vuln_class, severity)` into `incidents.jsonl`."""
     ts = now or utc_now_iso()
-    existing = _compact_records(_load_ledger(ledger_path))
-    by_fp: dict[str, dict] = {r["fingerprint"]: r for r in existing if r.get("fingerprint")}
-    order: list[str] = [r["fingerprint"] for r in existing if r.get("fingerprint")]
+    with _ledger_lock(ledger_path):
+        existing = _compact_records(_load_ledger(ledger_path))
+        by_fp: dict[str, dict] = {r["fingerprint"]: r for r in existing if r.get("fingerprint")}
+        order: list[str] = [r["fingerprint"] for r in existing if r.get("fingerprint")]
 
-    created: list[str] = []
-    updated: list[str] = []
-    reopened: list[str] = []
+        created: list[str] = []
+        updated: list[str] = []
+        reopened: list[str] = []
 
-    for finding in findings:
-        vuln_class = str(finding.get("vuln_class") or finding.get("rule_id") or "unknown").strip()
-        location = str(finding.get("location") or target).strip()
-        tool_id = str(finding.get("tool_id") or "unknown").strip()
-        severity = _normalize_severity(finding.get("severity"))
-        inc_id, fp = compute_fingerprint(target, vuln_class, location, tool_id, severity=severity)
+        for finding in findings:
+            vuln_class = str(finding.get("vuln_class") or finding.get("rule_id") or "unknown").strip()
+            location = str(finding.get("location") or target).strip()
+            tool_id = str(finding.get("tool_id") or "unknown").strip()
+            severity = _normalize_severity(finding.get("severity"))
+            inc_id, fp = compute_fingerprint(target, vuln_class, location, tool_id, severity=severity)
 
-        raw_paths = finding.get("affected_paths") if isinstance(finding.get("affected_paths"), list) else []
-        incoming_paths = _merge_paths(raw_paths, [_extract_path(location, target)] if not raw_paths else [])
-        if not incoming_paths:
-            incoming_paths = ["/"]
+            raw_paths = finding.get("affected_paths") if isinstance(finding.get("affected_paths"), list) else []
+            incoming_paths = _merge_paths(raw_paths, [_extract_path(location, target)] if not raw_paths else [])
+            if not incoming_paths:
+                incoming_paths = ["/"]
 
-        title = str(finding.get("title") or f"{vuln_class} on {target}").strip()
-        angle = finding.get("angle") if isinstance(finding.get("angle"), dict) else {}
-        evidence = _normalize_evidence(finding.get("evidence"))
-        remediation = str(finding.get("remediation") or "").strip()
-        verdict = str(finding.get("verdict") or "CONFIRMED").strip().upper()
+            title = str(finding.get("title") or f"{vuln_class} on {target}").strip()
+            angle = finding.get("angle") if isinstance(finding.get("angle"), dict) else {}
+            evidence = _normalize_evidence(finding.get("evidence"))
+            remediation = str(finding.get("remediation") or "").strip()
+            verdict = str(finding.get("verdict") or "CONFIRMED").strip().upper()
 
-        if fp in by_fp:
-            rec = by_fp[fp]
-            rec["last_seen"] = ts
-            rec["affected_paths"] = _merge_paths(rec.get("affected_paths"), incoming_paths)
-            rec["occurrence_count"] = max(
-                int(rec.get("occurrence_count", 1)) + max(1, len(raw_paths) if raw_paths else 1),
-                len(rec["affected_paths"]),
-            )
-            rec["title"] = title
-            rec["severity"] = severity
-            rec["tool_id"] = tool_id
-            rec["verdict"] = verdict
-            if angle:
-                rec["angle"] = angle
-            if evidence["snippet"] or evidence["artifact"]:
-                rec["evidence"] = evidence
-            if remediation:
-                rec["remediation"] = remediation
-            if rec.get("status") == "mitigated":
-                rec["status"] = "open"
-                rec["mitigated_at"] = None
-                if inc_id not in reopened:
-                    reopened.append(inc_id)
+            if fp in by_fp:
+                rec = by_fp[fp]
+                rec["last_seen"] = ts
+                rec["affected_paths"] = _merge_paths(rec.get("affected_paths"), incoming_paths)
+                rec["occurrence_count"] = max(
+                    int(rec.get("occurrence_count", 1)) + max(1, len(raw_paths) if raw_paths else 1),
+                    len(rec["affected_paths"]),
+                )
+                rec["title"] = title
+                rec["severity"] = severity
+                rec["tool_id"] = tool_id
+                rec["verdict"] = verdict
+                if angle:
+                    rec["angle"] = angle
+                if evidence["snippet"] or evidence["artifact"]:
+                    rec["evidence"] = evidence
+                if remediation:
+                    rec["remediation"] = remediation
+                if rec.get("status") == "mitigated":
+                    rec["status"] = "open"
+                    rec["mitigated_at"] = None
+                    if inc_id not in reopened:
+                        reopened.append(inc_id)
+                else:
+                    if inc_id not in created and inc_id not in updated:
+                        updated.append(inc_id)
             else:
-                if inc_id not in created and inc_id not in updated:
-                    updated.append(inc_id)
-        else:
-            rec = {
-                "incident_id": inc_id,
-                "fingerprint": fp,
-                "target": target,
-                "vuln_class": vuln_class,
-                "title": title,
-                "severity": severity,
-                "location": location,
-                "affected_paths": incoming_paths,
-                "tool_id": tool_id,
-                "verdict": verdict,
-                "angle": angle,
-                "evidence": evidence,
-                "remediation": remediation,
-                "first_seen": ts,
-                "last_seen": ts,
-                "occurrence_count": max(1, len(incoming_paths)),
-                "status": "open",
-                "mitigated_at": None,
-            }
-            by_fp[fp] = rec
-            order.append(fp)
-            created.append(inc_id)
+                rec = {
+                    "incident_id": inc_id,
+                    "fingerprint": fp,
+                    "target": target,
+                    "vuln_class": vuln_class,
+                    "title": title,
+                    "severity": severity,
+                    "location": location,
+                    "affected_paths": incoming_paths,
+                    "tool_id": tool_id,
+                    "verdict": verdict,
+                    "angle": angle,
+                    "evidence": evidence,
+                    "remediation": remediation,
+                    "first_seen": ts,
+                    "last_seen": ts,
+                    "occurrence_count": max(1, len(incoming_paths)),
+                    "status": "open",
+                    "mitigated_at": None,
+                }
+                by_fp[fp] = rec
+                order.append(fp)
+                created.append(inc_id)
 
-    _write_ledger([by_fp[fp] for fp in order], ledger_path=ledger_path)
-    return {
-        "created": created,
-        "updated": updated,
-        "reopened": reopened,
-        "total_incidents": len(order),
-    }
+        _write_ledger([by_fp[fp] for fp in order], ledger_path=ledger_path)
+        return {
+            "created": created,
+            "updated": updated,
+            "reopened": reopened,
+            "total_incidents": len(order),
+        }
 
 
 def reconcile_mitigated(
@@ -303,27 +336,28 @@ def reconcile_mitigated(
 ) -> list[str]:
     """Mark previously open incidents for `(target, tool_id)` absent in a clean pass as mitigated."""
     ts = now or utc_now_iso()
-    records = _compact_records(_load_ledger(ledger_path))
-    norm_target = _normalize_target(target)
-    mitigated_ids: list[str] = []
+    with _ledger_lock(ledger_path):
+        records = _compact_records(_load_ledger(ledger_path))
+        norm_target = _normalize_target(target)
+        mitigated_ids: list[str] = []
 
-    for rec in records:
-        if _normalize_target(str(rec.get("target") or "")) != norm_target:
-            continue
-        if tool_id is not None and rec.get("tool_id") != tool_id:
-            continue
-        if rec.get("status") != "open":
-            continue
-        fp = rec.get("fingerprint", "")
-        inc_id = rec.get("incident_id", "")
-        if fp not in active_fingerprints and inc_id not in active_fingerprints:
-            rec["status"] = "mitigated"
-            rec["mitigated_at"] = ts
-            mitigated_ids.append(inc_id)
+        for rec in records:
+            if _normalize_target(str(rec.get("target") or "")) != norm_target:
+                continue
+            if tool_id is not None and rec.get("tool_id") != tool_id:
+                continue
+            if rec.get("status") != "open":
+                continue
+            fp = rec.get("fingerprint", "")
+            inc_id = rec.get("incident_id", "")
+            if fp not in active_fingerprints and inc_id not in active_fingerprints:
+                rec["status"] = "mitigated"
+                rec["mitigated_at"] = ts
+                mitigated_ids.append(inc_id)
 
-    if mitigated_ids:
-        _write_ledger(records, ledger_path=ledger_path)
-    return mitigated_ids
+        if mitigated_ids:
+            _write_ledger(records, ledger_path=ledger_path)
+        return mitigated_ids
 
 
 def get_incident(
@@ -354,33 +388,34 @@ def update_incident_verification(
 ) -> dict | None:
     """Persist the result of a single-rule `frugal verify` check for one incident."""
     ts = now or utc_now_iso()
-    records = _compact_records(_load_ledger(ledger_path))
-    needle = (incident_id or "").strip().lower()
-    updated_rec: dict | None = None
+    with _ledger_lock(ledger_path):
+        records = _compact_records(_load_ledger(ledger_path))
+        needle = (incident_id or "").strip().lower()
+        updated_rec: dict | None = None
 
-    for rec in records:
-        if str(rec.get("incident_id", "")).lower() != needle:
-            continue
-        rec["last_verified_at"] = ts
-        if evidence_snippet:
-            ev = rec.get("evidence") if isinstance(rec.get("evidence"), dict) else {"snippet": "", "artifact": None}
-            ev["snippet"] = redact_secrets(evidence_snippet)[:MAX_EVIDENCE_SNIPPET]
-            rec["evidence"] = ev
-        if passed:
-            rec["status"] = "mitigated"
-            rec["mitigated_at"] = ts
-        else:
-            rec["status"] = "open"
-            rec["mitigated_at"] = None
-            rec["last_seen"] = ts
-            if affected_paths:
-                rec["affected_paths"] = _merge_paths(rec.get("affected_paths"), affected_paths)
-        updated_rec = rec
-        break
+        for rec in records:
+            if str(rec.get("incident_id", "")).lower() != needle:
+                continue
+            rec["last_verified_at"] = ts
+            if evidence_snippet:
+                ev = rec.get("evidence") if isinstance(rec.get("evidence"), dict) else {"snippet": "", "artifact": None}
+                ev["snippet"] = redact_secrets(evidence_snippet)[:MAX_EVIDENCE_SNIPPET]
+                rec["evidence"] = ev
+            if passed:
+                rec["status"] = "mitigated"
+                rec["mitigated_at"] = ts
+            else:
+                rec["status"] = "open"
+                rec["mitigated_at"] = None
+                rec["last_seen"] = ts
+                if affected_paths:
+                    rec["affected_paths"] = _merge_paths(rec.get("affected_paths"), affected_paths)
+            updated_rec = rec
+            break
 
-    if updated_rec is not None:
-        _write_ledger(records, ledger_path=ledger_path)
-    return updated_rec
+        if updated_rec is not None:
+            _write_ledger(records, ledger_path=ledger_path)
+        return updated_rec
 
 
 def query_incidents(

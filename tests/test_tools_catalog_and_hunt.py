@@ -250,3 +250,129 @@ def test_auto_rotate_skips_unpulled_docker_images(tmp_path: Path) -> None:
         )
 
     assert fired == ["headers-item"]
+
+
+def test_multi_system_concurrent_hunt_and_targeted_stop(tmp_path: Path) -> None:
+    import threading
+
+    scope_path = tmp_path / "scope.json"
+    scope_path.write_text(
+        json.dumps(
+            {
+                "allowlisted_hosts": ["app1.example.test", "app2.example.test"],
+                "allowlisted_urls": ["https://app1.example.test", "https://app2.example.test"],
+                "allowlisted_cidrs": [],
+                "blocked_cidrs": ["169.254.0.0/16", "fe80::/10", "0.0.0.0/8"],
+                "max_rps": 3.0,
+                "max_concurrency": 2,
+                "max_duration_s": 30,
+            }
+        )
+    )
+    runs_path = tmp_path / "probe_runs.jsonl"
+    events_path = tmp_path / "tool_events.jsonl"
+    base_state = tmp_path / "probe_state.json"
+
+    seen_calls: list[tuple[str, str]] = []
+    calls_lock = threading.Lock()
+    entered_both = threading.Event()
+    release_all = threading.Event()
+
+    def fake_cli(args: list[str], *, slot_key: str = "default", **_kw):
+        sf_idx = args.index("--state-file") + 1
+        with calls_lock:
+            seen_calls.append((slot_key, args[sf_idx]))
+            if len(seen_calls) >= 2:
+                entered_both.set()
+        release_all.wait(timeout=2.0)
+        return {
+            "ok": True,
+            "circuit_open": False,
+            "result": {"item_id": "web-baseline-headers", "target": slot_key},
+            "angle": {"angle_name": "baseline-fast"},
+            "state": {"last_item_id": "web-baseline-headers"},
+        }
+
+    ctrl = api_hunt.HuntController()
+    with (
+        patch.object(api_hunt.config, "SCOPE_FILE", scope_path),
+        patch.object(api_hunt.config, "PROBE_RUNS_FILE", runs_path),
+        patch.object(api_hunt.config, "TOOL_EVENTS_FILE", events_path),
+        patch.object(api_hunt.config, "PROBE_STATE_FILE", base_state),
+        patch.object(api_hunt.cli_bridge, "run_cli_killable", side_effect=fake_cli),
+        patch.object(
+            api_hunt.cli_bridge,
+            "kill_active_pass",
+            return_value={"ok": True, "was_running": False, "stopped_count": 0, "containers_removed": 0},
+        ) as mock_kill,
+    ):
+        # Fail-closed batch validation: one out-of-scope target rejects the whole batch
+        with pytest.raises(PermissionError, match="SCOPE BLOCKED"):
+            ctrl.start(targets=["https://app1.example.test", "https://evil.example.org"])
+        assert ctrl.is_active() is False
+
+        # Start all authorized targets concurrently
+        started = ctrl.start(all_targets=True, interval_s=60, max_passes=2)
+        assert started["active_count"] == 2
+        assert entered_both.wait(timeout=2.0) is True
+        # Distinct state files & distinct slot keys per target
+        assert len({s for s, _ in seen_calls}) == 2
+        assert len({f for _, f in seen_calls}) == 2
+
+        # Stop ONLY app1; app2 stays active
+        ctrl.stop(target="https://app1.example.test")
+        mock_kill.assert_called_with(slot_key="https://app1.example.test")
+        release_all.set()
+
+        # Verify per-target overlap guard: app2 blocked (409), unrelated host allowed past guard
+        with (
+            patch.object(api_scout.hunt, "controller", ctrl),
+            patch.object(api_scout, "run_cli_killable", return_value={"ok": True}),
+            patch.object(api_scout, "_append_probe_run"),
+        ):
+            with pytest.raises(HTTPException) as exc:
+                api_scout.probe_once(target="https://app2.example.test")
+            assert exc.value.status_code == 409
+            ok_other = api_scout.probe_once(target="https://app1.example.test")
+            assert ok_other["ok"] is True
+
+        # Clean up app2
+        ctrl.stop()
+        assert ctrl.is_active() is False
+
+
+def test_incident_ledger_concurrent_writes_are_race_free(tmp_path: Path) -> None:
+    import threading
+    from reporter import incident_ledger
+
+    ledger = tmp_path / "incidents.jsonl"
+    errors: list[Exception] = []
+
+    def writer(idx: int) -> None:
+        try:
+            for j in range(5):
+                incident_ledger.record_incidents(
+                    f"https://app{idx}.example.test",
+                    [
+                        {
+                            "vuln_class": f"rule_{j}",
+                            "severity": "medium",
+                            "title": f"Finding {idx}-{j}",
+                            "location": "/",
+                            "tool_id": "web-headers-tls",
+                        }
+                    ],
+                    ledger_path=ledger,
+                )
+        except Exception as exc:  # pragma: no cover
+            errors.append(exc)
+
+    threads = [threading.Thread(target=writer, args=(i,)) for i in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10.0)
+
+    assert errors == []
+    records = incident_ledger.query_incidents(ledger_path=ledger)
+    assert len(records) == 20

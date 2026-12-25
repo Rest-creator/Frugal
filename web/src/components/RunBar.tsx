@@ -39,6 +39,7 @@ export function RunBar({
   }, [refreshKey]);
 
   const isHunting = Boolean(huntStatus?.active);
+  const activeCount = huntStatus?.active_count ?? (isHunting ? 1 : 0);
   const active = passActive || isHunting;
 
   useEffect(() => {
@@ -126,9 +127,15 @@ export function RunBar({
       ) : null}
       {isHunting ? (
         <StatusPill tone="signal">
-          HUNTING · pass #{(huntStatus?.passes_completed ?? 0) + (huntStatus?.state === "running_pass" ? 1 : 0)}
-          {huntStatus?.state === "waiting_interval" && nextCountdownS !== null ? ` · next ${nextCountdownS}s` : ""}
-          {huntStatus?.state === "cooling_down" && nextCountdownS !== null ? ` · cooldown ${nextCountdownS}s` : ""}
+          {activeCount > 1
+            ? `HUNTING · ${activeCount} systems · ${huntStatus?.passes_completed ?? 0} passes`
+            : `HUNTING · pass #${(huntStatus?.passes_completed ?? 0) + (huntStatus?.state === "running_pass" ? 1 : 0)}${
+                huntStatus?.state === "waiting_interval" && nextCountdownS !== null
+                  ? ` · next ${nextCountdownS}s`
+                  : huntStatus?.state === "cooling_down" && nextCountdownS !== null
+                    ? ` · cooldown ${nextCountdownS}s`
+                    : ""
+              }`}
         </StatusPill>
       ) : null}
       <span className="text-ink-faint text-[11.5px] font-mono">

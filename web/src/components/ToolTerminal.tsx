@@ -5,7 +5,9 @@ import { Panel, StatusPill } from "./ui";
 type LaneStatus = "running" | "completed" | "error" | "timeout" | "queued";
 
 interface Lane {
+  key: string;
   id: string;
+  target?: string;
   status: LaneStatus;
   startTs?: number;
   elapsedMs?: number;
@@ -17,6 +19,15 @@ function laneTone(status: LaneStatus): "signal" | "verify" | "critical" | "muted
   if (status === "completed") return "verify";
   if (status === "queued") return "muted";
   return "critical";
+}
+
+function shortHost(target: string | undefined) {
+  if (!target) return "";
+  try {
+    return new URL(target).hostname;
+  } catch {
+    return target;
+  }
 }
 
 function formatDuration(ms: number) {
@@ -33,29 +44,39 @@ function logTone(text: string | undefined) {
 }
 
 export function ToolCoordinator({ events, target }: { events: ToolEvent[]; target?: string | null }) {
-  const [filter, setFilter] = useState<string | null>(null);
+  const [filterKey, setFilterKey] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(0);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const lanes = new Map<string, Lane>();
+  const targetsSeen = new Set<string>();
   for (const ev of events) {
     const id = ev.sub_item_id || ev.item_id;
     if (!id) continue;
+    const evTarget = ev.target ? String(ev.target) : undefined;
+    if (evTarget) targetsSeen.add(shortHost(evTarget));
+    const host = evTarget ? shortHost(evTarget) : "";
+    const key = `${host}::${id}`;
     if (ev.kind === "tool_start") {
-      lanes.set(id, { id, status: "running", startTs: ev.ts, facts: 0 });
+      lanes.set(key, { key, id, target: evTarget, status: "running", startTs: ev.ts, facts: 0 });
     } else if (ev.kind === "tool_done") {
-      const prev = lanes.get(id);
-      lanes.set(id, {
+      const prev = lanes.get(key);
+      lanes.set(key, {
+        key,
         id,
+        target: evTarget ?? prev?.target,
         status: ev.timed_out ? "timeout" : ev.ok ? "completed" : "error",
         elapsedMs: ev.elapsed_ms,
         facts: prev?.facts ?? 0,
       });
     } else if (ev.kind === "fact_discovered" && ev.tool_id) {
-      const existing = lanes.get(ev.tool_id);
+      const factKey = `${host}::${ev.tool_id}`;
+      const existing = lanes.get(factKey);
       if (existing) existing.facts += 1;
     }
   }
+  const multiTarget = targetsSeen.size > 1;
+  const activeLane = filterKey ? lanes.get(filterKey) ?? null : null;
 
   const anyRunning = [...lanes.values()].some((l) => l.status === "running");
   useEffect(() => {
@@ -68,17 +89,23 @@ export function ToolCoordinator({ events, target }: { events: ToolEvent[]; targe
     };
   }, [anyRunning]);
 
-  const logLines = events.filter(
-    (e) =>
-      (e.kind === "log" || e.kind === "tool_stdout") &&
-      (!filter || e.item_id === filter || e.sub_item_id === filter || e.tool_id === filter),
-  );
+  const logLines = events.filter((e) => {
+    if (e.kind !== "log" && e.kind !== "tool_stdout") return false;
+    if (!activeLane) return true;
+    const matchesTool =
+      e.item_id === activeLane.id || e.sub_item_id === activeLane.id || e.tool_id === activeLane.id;
+    const laneHost = shortHost(activeLane.target);
+    const matchesHost = !laneHost || !e.target || shortHost(String(e.target)) === laneHost;
+    return matchesTool && matchesHost;
+  });
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight });
   }, [logLines.length]);
 
-  const streamLabel = filter ?? "all tools";
+  const streamLabel = activeLane
+    ? `${activeLane.id}${multiTarget && activeLane.target ? ` @ ${shortHost(activeLane.target)}` : ""}`
+    : "all tools";
 
   return (
     <div className="flex flex-col gap-3">
@@ -95,16 +122,21 @@ export function ToolCoordinator({ events, target }: { events: ToolEvent[]; targe
               const duration = live != null ? live * 1000 : lane.elapsedMs;
               return (
                 <button
-                  key={lane.id}
-                  onClick={() => setFilter(lane.id === filter ? null : lane.id)}
+                  key={lane.key}
+                  onClick={() => setFilterKey(lane.key === filterKey ? null : lane.key)}
                   className={`text-left border rounded-sm p-3 bg-surface-raised transition-colors ${
-                    filter === lane.id ? "border-ink-dim" : "border-line-strong hover:border-line"
+                    filterKey === lane.key ? "border-ink-dim" : "border-line-strong hover:border-line"
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2 mb-2">
+                  <div className="flex items-center justify-between gap-2 mb-1">
                     <span className="font-mono text-[12.5px] text-ink truncate">{lane.id}</span>
                     <StatusPill tone={laneTone(lane.status)}>{lane.status}</StatusPill>
                   </div>
+                  {multiTarget && lane.target ? (
+                    <div className="font-mono text-[10.5px] text-signal truncate mb-1">
+                      {shortHost(lane.target)}
+                    </div>
+                  ) : null}
                   <div className="flex justify-between text-[11px] text-ink-dim py-0.5">
                     <span>Duration</span>
                     <span className="font-mono text-ink">{duration != null ? formatDuration(duration) : "—:—"}</span>
