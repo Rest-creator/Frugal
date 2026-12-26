@@ -39,6 +39,10 @@ class TestFirstWaveTools(unittest.TestCase):
                 "testssl",
                 "naabu",
                 "zap",
+                "grype",
+                "checkov",
+                "hadolint",
+                "trufflehog",
             ],
         )
         for t in registry.list_tools():

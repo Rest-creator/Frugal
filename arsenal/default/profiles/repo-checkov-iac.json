@@ -1,0 +1,16 @@
+{
+  "id": "repo-checkov-iac",
+  "kind": "profile",
+  "version": "1.0.0",
+  "tool_id": "checkov",
+  "target_types": [
+    "path"
+  ],
+  "description": "Offline Checkov Infrastructure-as-Code misconfig scan (Terraform/K8s/Dockerfile/CloudFormation/Helm/GitHub-Actions, bridgecrew/checkov).",
+  "angle": {
+    "name": "checkov-iac-misconfig",
+    "concurrency": 1,
+    "timeout_s": 180,
+    "max_duration_s": 240
+  }
+}

@@ -54,7 +54,7 @@ def test_list_tools_returns_all_eight_tools_and_docker_readiness() -> None:
 
     assert payload["docker"]["available"] is True
     tools = payload["tools"]
-    assert len(tools) == 13
+    assert len(tools) == 17
     by_id = {t["id"]: t for t in tools}
 
     # Native tools are always ready
@@ -67,10 +67,17 @@ def test_list_tools_returns_all_eight_tools_and_docker_readiness() -> None:
     assert by_id["nuclei"]["available"] is False
     assert by_id["nuclei"]["pull_cmd"] == "docker pull projectdiscovery/nuclei:latest"
     assert "web-nuclei-exposures-and-cves" in by_id["nuclei"]["linked_arsenal_ids"]
-    for new_tid in ("katana", "ffuf", "testssl", "naabu", "zap", "gitleaks", "trivy", "semgrep"):
+    for new_tid in (
+        "katana", "ffuf", "testssl", "naabu", "zap", "gitleaks", "trivy", "semgrep",
+        "grype", "checkov", "hadolint", "trufflehog",
+    ):
         assert new_tid in by_id
         assert by_id[new_tid]["runtime"] == "docker"
         assert by_id[new_tid]["linked_arsenal_ids"]
+    # Image-present-but-unverified tools report the honest "present" tri-state,
+    # not "ready" — only a sandbox smoke test flips them to "verified".
+    assert by_id["trivy"]["smoke_status"] == "present"
+    assert by_id["web-headers-tls"]["smoke_status"] == "native"
     assert len(payload["arsenal"]) >= 15
 
 

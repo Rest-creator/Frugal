@@ -1,0 +1,16 @@
+{
+  "id": "repo-hadolint-dockerfile",
+  "kind": "profile",
+  "version": "1.0.0",
+  "tool_id": "hadolint",
+  "target_types": [
+    "path"
+  ],
+  "description": "Offline Hadolint Dockerfile security & best-practice lint across every Dockerfile in the repo (hadolint/hadolint).",
+  "angle": {
+    "name": "hadolint-dockerfile",
+    "concurrency": 1,
+    "timeout_s": 90,
+    "max_duration_s": 120
+  }
+}

@@ -350,7 +350,24 @@ export interface CyberTool {
   available: boolean;
   status_detail: string;
   pull_cmd: string | null;
+  smoke_status: "native" | "verified" | "failed" | "present" | "unavailable" | string;
+  smoke: {
+    ok: boolean;
+    detail: string | null;
+    duration_ms: number | null;
+    checked_at: number | null;
+  } | null;
   linked_arsenal_ids: string[];
+}
+
+export interface SmokeResult {
+  tool_id: string;
+  image: string | null;
+  ok: boolean;
+  smoke_status: "verified" | "failed" | string;
+  detail: string | null;
+  duration_ms: number | null;
+  checked_at: number | null;
 }
 
 export interface ArsenalToolItem {

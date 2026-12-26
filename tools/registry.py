@@ -208,6 +208,46 @@ DOCKER_TOOLS: tuple[SecurityTool, ...] = (
         target_types=("url",),
         probe_target_tools=(),
     ),
+    SecurityTool(
+        id="grype",
+        name="Grype Dependency CVE Scanner",
+        category="Dependencies / SBOM",
+        runtime="docker",
+        description="Package & dependency CVE scanner with a second vuln DB alongside Trivy (anchore/grype), offline via a cached DB volume",
+        reference_script="tools/grype/scan.py",
+        target_types=("codebase",),
+        probe_target_tools=(),
+    ),
+    SecurityTool(
+        id="checkov",
+        name="Checkov IaC Misconfig",
+        category="IaC / Misconfig",
+        runtime="docker",
+        description="Infrastructure-as-Code misconfiguration scanner for Terraform, K8s, Dockerfile, CloudFormation, Helm & GitHub Actions (bridgecrew/checkov), fully offline",
+        reference_script="tools/checkov/scan.py",
+        target_types=("codebase",),
+        probe_target_tools=(),
+    ),
+    SecurityTool(
+        id="hadolint",
+        name="Hadolint Dockerfile Linter",
+        category="Containers / Dockerfile",
+        runtime="docker",
+        description="Dockerfile security & best-practice linter — catches root containers, unpinned base images, and secret-leaking build steps (hadolint/hadolint), offline",
+        reference_script="tools/hadolint/scan.py",
+        target_types=("codebase",),
+        probe_target_tools=(),
+    ),
+    SecurityTool(
+        id="trufflehog",
+        name="TruffleHog Secret Detector",
+        category="Repo / Config",
+        runtime="docker",
+        description="Filesystem secret detection with 800+ detectors, complementing Gitleaks (trufflesecurity/trufflehog); runs offline with verification disabled",
+        reference_script="tools/trufflehog/scan.py",
+        target_types=("codebase",),
+        probe_target_tools=(),
+    ),
 )
 
 DOCKER_TOOL_IMAGES: dict[str, str] = {
@@ -220,7 +260,38 @@ DOCKER_TOOL_IMAGES: dict[str, str] = {
     "testssl": "drwetter/testssl.sh:latest",
     "naabu": "projectdiscovery/naabu:latest",
     "zap": "ghcr.io/zaproxy/zaproxy:stable",
+    "grype": "anchore/grype:latest",
+    "checkov": "bridgecrew/checkov:latest",
+    "hadolint": "hadolint/hadolint:latest",
+    "trufflehog": "trufflesecurity/trufflehog:latest",
 }
+
+# Trivial, offline, no-target invocation per Docker tool used by the sandbox
+# readiness smoke test (sandbox.runner.smoke_test). Each must exit 0 under the
+# hardened contract (cap-drop=ALL, read-only rootfs, network=none) purely from a
+# version/help probe — no mounts, no DB, no network.
+DOCKER_TOOL_SMOKE: dict[str, list[str]] = {
+    "gitleaks": ["version"],
+    "trivy": ["--version"],
+    "semgrep": ["--version"],
+    "nuclei": ["-version"],
+    "katana": ["-version"],
+    "ffuf": ["-V"],
+    "testssl": ["--version"],
+    "naabu": ["-version"],
+    "zap": ["zap-baseline.py", "-h"],
+    "grype": ["version"],
+    "checkov": ["--version"],
+    # hadolint's image has no ENTRYPOINT, so the binary must be named explicitly.
+    "hadolint": ["hadolint", "--version"],
+    "trufflehog": ["--version"],
+}
+
+
+def smoke_command(tool_id: str) -> list[str]:
+    """Return the offline readiness-probe argv for a Docker tool, or []."""
+    return list(DOCKER_TOOL_SMOKE.get(tool_id, ()))
+
 
 ALL_TOOLS: tuple[SecurityTool, ...] = FIRST_WAVE_TOOLS + DOCKER_TOOLS
 

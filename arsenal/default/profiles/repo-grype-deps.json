@@ -1,0 +1,16 @@
+{
+  "id": "repo-grype-deps",
+  "kind": "profile",
+  "version": "1.0.0",
+  "tool_id": "grype",
+  "target_types": [
+    "path"
+  ],
+  "description": "Offline Grype dependency/package CVE scan (anchore/grype) using a cached DB — a second vuln DB alongside Trivy.",
+  "angle": {
+    "name": "grype-offline-deps",
+    "concurrency": 1,
+    "timeout_s": 180,
+    "max_duration_s": 240
+  }
+}

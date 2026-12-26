@@ -1,6 +1,28 @@
 import { useMemo, useState } from "react";
 import type { ArsenalToolItem, CyberTool, ToolsCatalogResponse } from "../lib/types";
+import { api } from "../lib/api";
 import { CheckIcon, CopyIcon, RefreshIcon } from "../components/Icons";
+
+// Honest tri-state readiness for the badge. For Docker tools, "present" means the
+// image is pulled but has NOT been run under the hardened sandbox yet — so it is
+// deliberately NOT called "ready" until a smoke test proves it executes there.
+function smokeBadge(tool: CyberTool): { tone: string; label: string } {
+  switch (tool.smoke_status) {
+    case "native":
+      return { tone: "muted", label: "native" };
+    case "verified":
+      return { tone: "verify", label: "verified" };
+    case "failed":
+      return { tone: "critical", label: "sandbox failed" };
+    case "unavailable":
+      return { tone: "critical", label: "missing" };
+    case "present":
+    default:
+      return tool.available
+        ? { tone: "signal", label: "image present" }
+        : { tone: "critical", label: "missing" };
+  }
+}
 import {
   Button,
   EmptyState,
@@ -38,6 +60,36 @@ export function ToolsView({
 }) {
   const [filter, setFilter] = useState<FilterId>("all");
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [verifying, setVerifying] = useState<Set<string>>(new Set());
+  const [bulkVerifying, setBulkVerifying] = useState(false);
+
+  async function verifyOne(toolId: string) {
+    setVerifying((cur) => new Set(cur).add(toolId));
+    try {
+      await api.smokeTool(toolId);
+      onRefresh(); // re-pull the catalog so the new smoke_status renders
+    } catch {
+      /* surfaced via the tool's status after refresh; nothing else to do here */
+    } finally {
+      setVerifying((cur) => {
+        const next = new Set(cur);
+        next.delete(toolId);
+        return next;
+      });
+    }
+  }
+
+  async function verifyAll() {
+    setBulkVerifying(true);
+    try {
+      await api.getToolsWithSmoke(); // runs every Docker tool under the sandbox server-side
+      onRefresh();
+    } catch {
+      /* no-op; catalog refresh reflects whatever succeeded */
+    } finally {
+      setBulkVerifying(false);
+    }
+  }
 
   const tools = useMemo(() => catalog?.tools ?? [], [catalog]);
   const arsenal = useMemo(() => catalog?.arsenal ?? [], [catalog]);
@@ -54,6 +106,9 @@ export function ToolsView({
   }, [tools, filter]);
 
   const readyCount = tools.filter((t) => t.available).length;
+  const verifiedCount = tools.filter(
+    (t) => t.smoke_status === "verified" || t.smoke_status === "native",
+  ).length;
   const nativeCount = tools.filter((t) => t.runtime === "native").length;
   const dockerCount = tools.filter((t) => t.runtime === "docker").length;
 
@@ -78,6 +133,15 @@ export function ToolsView({
                 docker: {catalog.docker.available ? catalog.docker.detail : "unavailable"}
               </StatusPill>
             ) : null}
+            <Button
+              variant="ghost"
+              onClick={verifyAll}
+              disabled={bulkVerifying || loading || !catalog?.docker.available}
+              title="Run every Docker tool under the hardened sandbox (cap-drop=ALL, read-only, network=none)"
+            >
+              <CheckIcon className={`w-3.5 h-3.5 ${bulkVerifying ? "animate-pulse" : ""}`} />
+              {bulkVerifying ? "Smoke-testing…" : "Verify all in sandbox"}
+            </Button>
             <Button onClick={onRefresh} disabled={loading}>
               <RefreshIcon className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
               {loading ? "Checking…" : "Re-check"}
@@ -88,7 +152,17 @@ export function ToolsView({
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <MetricCard label="Total tools" value={tools.length} />
-        <MetricCard label="Ready now" value={readyCount} accent="verify" />
+        <MetricCard
+          label="Sandbox-verified"
+          value={
+            <>
+              {verifiedCount}
+              <span className="text-ink-faint font-normal mx-1.5">/</span>
+              {readyCount}
+            </>
+          }
+          accent="verify"
+        />
         <MetricCard
           label="Native / Docker"
           value={
@@ -146,9 +220,14 @@ export function ToolsView({
                     <StatusPill tone={tool.runtime === "native" ? "muted" : "signal"}>
                       {tool.runtime}
                     </StatusPill>
-                    <StatusPill tone={tool.available ? "verify" : "critical"} dot>
-                      {tool.available ? "ready" : "missing"}
-                    </StatusPill>
+                    {(() => {
+                      const b = smokeBadge(tool);
+                      return (
+                        <StatusPill tone={b.tone} dot>
+                          {b.label}
+                        </StatusPill>
+                      );
+                    })()}
                   </div>
                 </div>
 
@@ -204,6 +283,28 @@ export function ToolsView({
                           copy
                         </>
                       )}
+                    </button>
+                  </div>
+                ) : null}
+
+                {tool.runtime === "docker" && tool.available ? (
+                  <div className="mt-auto pt-1 flex items-center justify-between gap-3">
+                    <div className="min-w-0 font-mono text-[11px] text-ink-faint truncate">
+                      {tool.smoke
+                        ? `${tool.smoke.ok ? "sandbox ✓" : "sandbox ✗"} ${
+                            tool.smoke.detail ?? ""
+                          }${tool.smoke.duration_ms != null ? ` · ${tool.smoke.duration_ms}ms` : ""}`
+                        : "not yet run under the sandbox"}
+                    </div>
+                    <button
+                      onClick={() => verifyOne(tool.id)}
+                      disabled={verifying.has(tool.id) || bulkVerifying}
+                      className="inline-flex items-center gap-1 font-mono text-[11px] text-ink hover:text-white shrink-0 disabled:opacity-40"
+                    >
+                      <CheckIcon
+                        className={`w-3 h-3 ${verifying.has(tool.id) ? "animate-pulse" : ""}`}
+                      />
+                      {verifying.has(tool.id) ? "testing…" : "verify in sandbox"}
                     </button>
                   </div>
                 ) : null}

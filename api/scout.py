@@ -28,6 +28,43 @@ DOCKER_TOOL_IMAGES: dict[str, str] = tools_registry.DOCKER_TOOL_IMAGES
 _TOOLS_CACHE_TTL_S = 10.0
 _tools_cache: dict[str, object] = {"ts": 0.0, "payload": None}
 
+# Sandbox smoke-test results are kept separately and far longer than the cheap
+# image-present listing: actually running each tool image under the hardened
+# contract costs a container launch apiece, so we don't redo it on every page
+# load. Keyed by tool_id -> {ts, ok, detail, duration_ms}.
+_SMOKE_CACHE_TTL_S = 900.0
+_smoke_cache: dict[str, dict] = {}
+
+
+def _run_smoke(tool_id: str, *, force: bool = False) -> dict | None:
+    """Execute (or return cached) a hardened-sandbox smoke test for one Docker tool.
+
+    Returns None for native tools (nothing to sandbox-test) or an unknown id.
+    The result proves the image actually RAN under cap-drop=ALL / read-only /
+    network=none, not merely that its layers are present locally.
+    """
+    tool = tools_registry.get_tool(tool_id)
+    if tool is None or tool.runtime != "docker":
+        return None
+    image = DOCKER_TOOL_IMAGES.get(tool_id)
+    if not image:
+        return None
+    now = time.monotonic()
+    cached = _smoke_cache.get(tool_id)
+    if not force and cached is not None and (now - float(cached.get("ts") or 0.0)) < _SMOKE_CACHE_TTL_S:
+        return cached
+    smoke_args = tools_registry.smoke_command(tool_id)
+    result = sandbox_runner.smoke_test(image, smoke_args)
+    entry = {
+        "ts": now,
+        "ok": result.ok,
+        "detail": result.detail,
+        "duration_ms": result.duration_ms,
+        "checked_at": time.time(),
+    }
+    _smoke_cache[tool_id] = entry
+    return entry
+
 # Per-probe-run outcomes are durable JSONL under reports/, one line per
 # `probe once` call, so the UI has run history to read instead of only the
 # latest ledger state — `adversarial_runner`'s own per-run events.jsonl
@@ -278,10 +315,22 @@ def list_arsenal(kind: str | None = None):
 
 
 @router.get("/tools")
-def list_tools(refresh: bool = False):
+def list_tools(refresh: bool = False, smoke: bool = False):
     """Return all cyber tools at Frugal Scout's disposal (native + Docker)
-    plus active executable arsenal modules and real Docker image readiness."""
+    plus active executable arsenal modules and real Docker image readiness.
+
+    `smoke=true` additionally RUNS each Docker tool under the hardened sandbox
+    (cap-drop=ALL, read-only rootfs, network=none) and reports whether it truly
+    executes there — not just whether its image is pulled. That is slower (a
+    container launch per tool), so it is opt-in; otherwise any previously-cached
+    smoke result is attached without re-running it."""
     now = time.monotonic()
+    if smoke:
+        # Running smoke tests both refreshes and must not serve the cheap cache.
+        refresh = True
+        for _tool in tools_registry.list_tools(include_docker=True):
+            if _tool.runtime == "docker":
+                _run_smoke(_tool.id)
     cached = _tools_cache.get("payload")
     if not refresh and cached is not None and (now - float(_tools_cache.get("ts") or 0.0)) < _TOOLS_CACHE_TTL_S:
         return cached
@@ -338,6 +387,31 @@ def list_tools(refresh: bool = False):
         else:
             available = False
             status_detail = "unknown docker image"
+
+        # Attach any cached sandbox smoke result (ran the image under the hardened
+        # contract), and derive an honest tri-state badge:
+        #   verified  — image actually executed in the sandbox
+        #   failed    — image is present but broke under the sandbox
+        #   present   — image is pulled but has NOT been sandbox-verified yet
+        #   native/unavailable per runtime
+        smoke_entry = _smoke_cache.get(tool.id)
+        smoke_out = None
+        if smoke_entry is not None:
+            smoke_out = {
+                "ok": bool(smoke_entry.get("ok")),
+                "detail": smoke_entry.get("detail"),
+                "duration_ms": smoke_entry.get("duration_ms"),
+                "checked_at": smoke_entry.get("checked_at"),
+            }
+        if tool.runtime == "native":
+            smoke_status = "native"
+        elif not available:
+            smoke_status = "unavailable"
+        elif smoke_entry is None:
+            smoke_status = "present"
+        else:
+            smoke_status = "verified" if smoke_entry.get("ok") else "failed"
+
         tools_out.append({
             "id": tool.id,
             "name": tool.name,
@@ -350,6 +424,8 @@ def list_tools(refresh: bool = False):
             "available": available,
             "status_detail": status_detail,
             "pull_cmd": pull_cmd,
+            "smoke_status": smoke_status,
+            "smoke": smoke_out,
             "linked_arsenal_ids": sorted(linked_by_tool.get(tool.id, [])),
         })
 
@@ -361,6 +437,33 @@ def list_tools(refresh: bool = False):
     _tools_cache["ts"] = now
     _tools_cache["payload"] = payload
     return payload
+
+
+@router.post("/tools/{tool_id}/smoke")
+def smoke_tool(tool_id: str):
+    """Actually run one Docker tool under the hardened sandbox and report whether
+    it executes there. This is the honest readiness check behind the "verified"
+    badge: it launches the image with cap-drop=ALL, read-only rootfs, and
+    network=none, runs its version/help probe, and reports pass/fail + duration.
+    Invalidates the cheap `/tools` listing cache so the new status shows at once."""
+    tool = tools_registry.get_tool(tool_id)
+    if tool is None:
+        raise HTTPException(status_code=404, detail=f"Unknown tool_id '{tool_id}'.")
+    if tool.runtime != "docker":
+        raise HTTPException(status_code=422, detail=f"Tool '{tool_id}' is {tool.runtime}; only Docker tools are sandbox-smoke-tested.")
+    entry = _run_smoke(tool_id, force=True)
+    if entry is None:
+        raise HTTPException(status_code=422, detail=f"No sandbox smoke command is defined for '{tool_id}'.")
+    _tools_cache["ts"] = 0.0  # force the next /tools listing to rebuild with this result
+    return {
+        "tool_id": tool_id,
+        "image": DOCKER_TOOL_IMAGES.get(tool_id),
+        "ok": bool(entry.get("ok")),
+        "smoke_status": "verified" if entry.get("ok") else "failed",
+        "detail": entry.get("detail"),
+        "duration_ms": entry.get("duration_ms"),
+        "checked_at": entry.get("checked_at"),
+    }
 
 
 @router.get("/arsenal/{item_id}")

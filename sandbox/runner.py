@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,6 +40,14 @@ class DockerRunResult:
     stderr: str
     error: str | None = None
     timed_out: bool = False
+
+
+@dataclass(frozen=True)
+class SmokeResult:
+    """Outcome of actually executing a tool image inside the hardened sandbox."""
+    ok: bool
+    detail: str
+    duration_ms: int
 
 
 def _coerce_text(val: str | bytes | None) -> str:
@@ -66,6 +75,66 @@ def image_available(image: str) -> tuple[bool, str]:
     if proc.returncode != 0:
         return False, f"Docker image '{image}' is not pulled locally (run `docker pull {image}`)."
     return True, image
+
+
+def smoke_test(
+    image: str,
+    smoke_args: list[str],
+    *,
+    cap_add: tuple[str, ...] = (),
+    env: dict[str, str] | None = None,
+    timeout: int = 30,
+) -> SmokeResult:
+    """Prove a Docker tool actually RUNS in the hardened sandbox, not just that
+    its layers are present locally.
+
+    Runs a trivial, offline invocation (typically `--version`/`-version`) under
+    the exact same contract real scans use — `--cap-drop=ALL`,
+    `--security-opt=no-new-privileges`, `--read-only` rootfs, tmpfs `/tmp`,
+    `--network=none` — so the readiness badge reflects "the tool executed here"
+    rather than "the image file exists". This catches images that are pulled but
+    broken under the sandbox (changed entrypoint, needs a writable rootfs, wrong
+    arch, corrupt layers) — failures the old image-inspect check reported as
+    "ready".
+    """
+    ok, detail = docker_available()
+    if not ok:
+        return SmokeResult(ok=False, detail=detail, duration_ms=0)
+    img_ok, img_detail = image_available(image)
+    if not img_ok:
+        return SmokeResult(ok=False, detail=img_detail, duration_ms=0)
+    if not smoke_args:
+        return SmokeResult(ok=False, detail="no smoke command defined for this tool", duration_ms=0)
+
+    # HOME=/tmp keeps version/help probes from tripping over the read-only rootfs
+    # when a tool writes a dotfile or cache on startup; /tmp is the writable tmpfs.
+    smoke_env = {"HOME": "/tmp"}
+    if env:
+        smoke_env.update(env)
+    cmd = build_docker_command(
+        image,
+        list(smoke_args),
+        network_mode="none",
+        cap_add=cap_add,
+        env=smoke_env,
+    )
+    start = time.monotonic()
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        dur = int((time.monotonic() - start) * 1000)
+        return SmokeResult(ok=False, detail=f"sandbox smoke timed out after {timeout}s", duration_ms=dur)
+    except OSError as exc:
+        dur = int((time.monotonic() - start) * 1000)
+        return SmokeResult(ok=False, detail=f"docker run failed: {exc}", duration_ms=dur)
+    dur = int((time.monotonic() - start) * 1000)
+    if proc.returncode != 0:
+        tail = (proc.stderr or proc.stdout).strip().splitlines()[-1:]
+        why = tail[0].strip() if tail else "no output"
+        return SmokeResult(ok=False, detail=f"ran but exited {proc.returncode}: {why}"[:200], duration_ms=dur)
+    first = (proc.stdout or proc.stderr).strip().splitlines()[:1]
+    banner = first[0].strip()[:120] if first else "ran in sandbox"
+    return SmokeResult(ok=True, detail=banner, duration_ms=dur)
 
 
 def docker_available() -> tuple[bool, str]:

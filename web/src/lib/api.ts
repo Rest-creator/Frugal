@@ -50,6 +50,9 @@ export const api = {
 
   listArsenal: () => request("/scout/arsenal"),
   getTools: (refresh = false) => request(`/scout/tools${refresh ? "?refresh=true" : ""}`),
+  getToolsWithSmoke: () => request(`/scout/tools?smoke=true`),
+  smokeTool: (toolId: string) =>
+    request(`/scout/tools/${encodeURIComponent(toolId)}/smoke`, { method: "POST" }),
 
   huntStatus: () => request("/scout/hunt/status"),
   huntStart: (body: {
