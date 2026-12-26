@@ -51,6 +51,26 @@ def test_new_wrapper_image_matches_registry_and_adds_read_cap(tool_id: str) -> N
     assert "DAC_READ_SEARCH" in mod.CAP_ADD
 
 
+def test_semgrep_runs_offline_not_bridge() -> None:
+    """Regression: semgrep used network_mode='bridge' to fetch rules, which the
+    scope gate blocks for a codebase target, so it ran on zero repos. It must now
+    scan network=none against a pre-seeded offline ruleset."""
+    src = (ROOT / "tools" / "semgrep" / "scan.py").read_text()
+    assert 'network_mode="bridge"' not in src
+    assert 'network_mode="none"' in src
+    assert "/rules/security-audit.yaml" in src
+    assert (ROOT / "tools" / "semgrep" / "update_rules.py").exists()
+
+
+def test_trufflehog_has_exclude_paths() -> None:
+    """Regression: trufflehog crawled .git/node_modules and timed out on big
+    repos; it must pass --exclude-paths from a shipped regex file."""
+    src = (ROOT / "tools" / "trufflehog" / "scan.py").read_text()
+    assert "--exclude-paths" in src
+    excl = (ROOT / "tools" / "trufflehog" / "exclude-paths.txt").read_text()
+    assert "node_modules" in excl and ".git" in excl
+
+
 def test_new_tools_route_to_long_timeout_branch() -> None:
     """Codebase scans have no remote victim; they keep the generous budget, not
     the 60s low-and-slow network clamp."""

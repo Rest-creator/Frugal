@@ -23,6 +23,11 @@ import docker_runner  # noqa: E402
 IMAGE = "trufflesecurity/trufflehog:latest"
 CAP_ADD = ("DAC_READ_SEARCH",)
 ENV = {"HOME": "/tmp"}
+# Without excludes, trufflehog crawls .git / node_modules and times out on large
+# monorepos (it ran >240s on the 12GB HBEC). This regex file (one pattern/line,
+# matched against paths) is mounted read-only and passed via --exclude-paths.
+EXCLUDE_FILE = Path(__file__).resolve().parent / "exclude-paths.txt"
+EXCLUDE_MOUNT = "/cfg/exclude-paths.txt"
 
 
 def parse_trufflehog_jsonl(raw_output: str, host_root: Path) -> list[dict]:
@@ -69,13 +74,17 @@ def analyze(target_path: str) -> tuple[int, list[dict], str | None]:
     if not img_ok:
         return 3, [], img_detail
 
+    tool_args = ["filesystem", container_source, "--json", "--no-verification", "--no-update"]
+    mounts = None
+    if EXCLUDE_FILE.exists():
+        tool_args[2:2] = ["--exclude-paths", EXCLUDE_MOUNT]  # insert before --json
+        mounts = [(EXCLUDE_FILE, EXCLUDE_MOUNT, True)]
+
     res = docker_runner.run_docker_tool(
         IMAGE,
-        [
-            "filesystem", container_source,
-            "--json", "--no-verification", "--no-update",
-        ],
+        tool_args,
         mount_path=target,
+        mounts=mounts,
         cap_add=CAP_ADD,
         env=ENV,
         network_mode="none",

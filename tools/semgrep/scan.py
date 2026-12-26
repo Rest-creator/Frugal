@@ -17,6 +17,21 @@ sys.path.insert(0, str(ROOT / "tools"))
 import docker_runner  # noqa: E402
 
 IMAGE = "semgrep/semgrep:latest"
+# Offline ruleset: p/security-audit is fetched once by tools/semgrep/update_rules.py
+# into this volume, so scans run under --network=none (a codebase target authorizes
+# no network, and the scope gate correctly blocks bridge networking for it).
+RULES_VOLUME = ("frugal-semgrep-rules", "/rules")
+RULES_CONFIG = "/rules/security-audit.yaml"
+CAP_ADD = ("DAC_READ_SEARCH",)
+# HOME/SEMGREP_SETTINGS_FILE point at the writable tmpfs so the read-only rootfs
+# doesn't trip semgrep's startup; metrics off = no telemetry callouts.
+ENV = {"HOME": "/tmp", "SEMGREP_SETTINGS_FILE": "/tmp/semgrep-settings.yml"}
+# Heavy vendored/build/VCS trees: no first-party source, only slow the scan.
+EXCLUDES = (
+    ".git", "node_modules", ".venv", "venv", "site-packages", "dist", "build",
+    ".next", "vendor", "__pycache__", ".dart_tool", "Pods", ".gradle",
+    ".terraform", ".mypy_cache", ".pytest_cache", ".ruff_cache",
+)
 
 
 def parse_semgrep_json(raw_json: str, host_root: Path) -> list[dict]:
@@ -57,20 +72,23 @@ def analyze(target_path: str) -> tuple[int, list[dict], str | None]:
     if not img_ok:
         return 3, [], img_detail
 
+    args = [
+        "semgrep", "scan",
+        "--config", RULES_CONFIG,
+        "--json", "--quiet", "--metrics=off",
+    ]
+    for ex in EXCLUDES:
+        args.extend(["--exclude", ex])
+    args.append(container_source)
+
     res = docker_runner.run_docker_tool(
         IMAGE,
-        [
-            "semgrep",
-            "scan",
-            "--config",
-            "p/security-audit",
-            "--json",
-            "--quiet",
-            "--metrics=off",
-            container_source,
-        ],
+        args,
         mount_path=target,
-        network_mode="bridge",
+        cache_volume=RULES_VOLUME,
+        cap_add=CAP_ADD,
+        env=ENV,
+        network_mode="none",
         timeout=240,
         on_line=lambda stream, line: print(line, file=(sys.stderr if stream == "stderr" else sys.stdout), flush=True)
     )
@@ -78,7 +96,11 @@ def analyze(target_path: str) -> tuple[int, list[dict], str | None]:
         return 2, [], res.error
     if res.returncode not in (0, 1):
         err = (res.stderr or res.stdout).strip().splitlines()[-1:] or ["semgrep exited with error"]
-        return res.returncode, [], err[0]
+        hint = err[0]
+        blob = (res.stderr or "") + (res.stdout or "")
+        if "security-audit.yaml" in blob or "No config" in blob or "not found" in blob.lower():
+            hint = "offline ruleset missing — run `python tools/semgrep/update_rules.py`"
+        return res.returncode, [], hint
 
     return 0, parse_semgrep_json(res.stdout, target), None
 

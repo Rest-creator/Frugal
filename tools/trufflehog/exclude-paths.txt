@@ -1,0 +1,17 @@
+(^|/)\.git/
+(^|/)node_modules/
+(^|/)\.venv/
+(^|/)venv/
+(^|/)site-packages/
+(^|/)dist/
+(^|/)build/
+(^|/)\.next/
+(^|/)vendor/
+(^|/)__pycache__/
+(^|/)\.dart_tool/
+(^|/)Pods/
+(^|/)\.gradle/
+(^|/)\.terraform/
+(^|/)\.mypy_cache/
+(^|/)\.pytest_cache/
+(^|/)\.ruff_cache/
