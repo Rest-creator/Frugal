@@ -56,7 +56,7 @@ interface NavItem {
   liveDot?: boolean;
 }
 
-function KeyGate({ onReady }: { onReady: () => void }) {
+function KeyGate({ onReady, message }: { onReady: () => void; message?: string | null }) {
   const [value, setValue] = useState("");
   return (
     <div className="min-h-full flex items-center justify-center px-5 py-12 bg-bg">
@@ -64,10 +64,16 @@ function KeyGate({ onReady }: { onReady: () => void }) {
         className="w-full max-w-[400px] rounded-2xl border border-line bg-surface p-8 shadow-sm view-enter"
         onSubmit={(e) => {
           e.preventDefault();
-          setApiKey(value);
+          if (!value.trim()) return;
+          setApiKey(value.trim());
           onReady();
         }}
       >
+        {message ? (
+          <div className="mb-5 rounded-xl border border-critical-dim bg-critical/10 px-3 py-2 text-[12px] text-critical">
+            {message}
+          </div>
+        ) : null}
         <div className="flex items-center gap-2.5 mb-6">
           <FrugalMark className="w-6 h-6 text-ink" />
           <span className="font-display text-[16px] font-semibold tracking-[-0.03em] text-ink">
@@ -119,6 +125,18 @@ export default function App() {
   const [toolsLoading, setToolsLoading] = useState(false);
   const [huntStatus, setHuntStatus] = useState<HuntStatus | null>(null);
   const [scopePolicy, setScopePolicy] = useState<ScopePolicy | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  // A stored-but-rejected key used to leave every panel silently empty (each
+  // load did `.catch(()=>{})`). Now a 401/403 drops back to the key gate with a
+  // clear message, so a stale key is recoverable in-UI instead of a blank screen.
+  const onApiError = useCallback((e: unknown) => {
+    if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
+      setApiKey("");
+      setHasKey(false);
+      setAuthError("That operator key was rejected. Paste the current key from ~/.config/frugal/api_token.");
+    }
+  }, []);
 
   const handleEvent = useCallback((ev: WsEvent) => {
     if (ev.type === "tool_event") {
@@ -147,25 +165,29 @@ export default function App() {
       .then((res) => {
         if (active) setToolsCatalog(res as ToolsCatalogResponse);
       })
-      .catch(() => {});
+      .catch(onApiError);
     return () => {
       active = false;
     };
-  }, [hasKey]);
+  }, [hasKey, onApiError]);
 
   useEffect(() => {
     if (!hasKey) return;
-    api.huntStatus().then((s) => setHuntStatus(s as HuntStatus)).catch(() => {});
-    api.getTarget().then((s) => setScopePolicy(s as ScopePolicy)).catch(() => {});
-  }, [hasKey, runBarRefresh]);
+    api.huntStatus().then((s) => setHuntStatus(s as HuntStatus)).catch(onApiError);
+    api.getTarget().then((s) => setScopePolicy(s as ScopePolicy)).catch(onApiError);
+  }, [hasKey, runBarRefresh, onApiError]);
 
+  // Poll hunt status continuously while signed in — faster when a pass is in
+  // flight, slower when idle — so a hunt started from anywhere (UI, CLI or API)
+  // shows up live without needing a manual refresh.
   useEffect(() => {
-    if (!hasKey || !huntStatus?.active) return;
+    if (!hasKey) return;
+    const period = huntStatus?.active ? 2000 : 4000;
     const id = setInterval(() => {
-      api.huntStatus().then((s) => setHuntStatus(s as HuntStatus)).catch(() => {});
-    }, 2000);
+      api.huntStatus().then((s) => setHuntStatus(s as HuntStatus)).catch(onApiError);
+    }, period);
     return () => clearInterval(id);
-  }, [hasKey, huntStatus?.active]);
+  }, [hasKey, huntStatus?.active, onApiError]);
 
   useEffect(() => {
     if (!hasKey) return;
@@ -249,7 +271,15 @@ export default function App() {
   }
 
   if (!hasKey) {
-    return <KeyGate onReady={() => setHasKey(true)} />;
+    return (
+      <KeyGate
+        message={authError}
+        onReady={() => {
+          setAuthError(null);
+          setHasKey(true);
+        }}
+      />
+    );
   }
 
   function switchMode(next: Mode) {
