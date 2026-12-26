@@ -58,6 +58,7 @@ interface NavItem {
 
 function KeyGate({ onReady, message }: { onReady: () => void; message?: string | null }) {
   const [value, setValue] = useState("");
+  const [reveal, setReveal] = useState(true);
   return (
     <div className="min-h-full flex items-center justify-center px-5 py-12 bg-bg">
       <form
@@ -88,15 +89,34 @@ function KeyGate({ onReady, message }: { onReady: () => void; message?: string |
           <span className="font-mono text-ink text-[12px]">~/.config/frugal/api_token</span>).
         </p>
         <div className="flex flex-col gap-3">
-          <TextInput
-            autoFocus
-            type="password"
-            value={value}
-            onChange={(e) => setValue(e.target.value)}
-            placeholder="X-Frugal-Api-Key"
-            aria-label="Operator API Key"
-          />
-          <Button type="submit" variant="primary" className="w-full py-2.5">
+          <div className="relative">
+            <TextInput
+              autoFocus
+              type={reveal ? "text" : "password"}
+              value={value}
+              onChange={(e) => setValue(e.target.value)}
+              onPaste={(e) => {
+                // Some browsers block paste on password inputs; capture it
+                // explicitly and trim stray whitespace/newlines so the key lands.
+                const text = e.clipboardData.getData("text");
+                if (text) {
+                  e.preventDefault();
+                  setValue(text.trim());
+                }
+              }}
+              placeholder="X-Frugal-Api-Key"
+              aria-label="Operator API Key"
+              className="pr-14"
+            />
+            <button
+              type="button"
+              onClick={() => setReveal((r) => !r)}
+              className="absolute right-3 top-1/2 -translate-y-1/2 font-mono text-[11px] text-ink-faint hover:text-ink"
+            >
+              {reveal ? "hide" : "show"}
+            </button>
+          </div>
+          <Button type="submit" variant="primary" className="w-full py-2.5" disabled={!value.trim()}>
             Connect to workspace
           </Button>
         </div>
