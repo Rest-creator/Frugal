@@ -16,15 +16,16 @@ export function PageHeader({
     <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-1">
       <div className="min-w-0">
         {kicker ? (
-          <div className="text-[11px] uppercase tracking-[0.08em] text-ink-faint font-medium mb-1.5">
+          <div className="inline-flex items-center gap-1.5 font-mono text-[11px] text-ink-faint mb-2">
+            <span className="w-1.5 h-1.5 rounded-[1px] bg-signal shrink-0" />
             {kicker}
           </div>
         ) : null}
-        <h1 className="font-display text-[24px] sm:text-[26px] font-semibold tracking-[-0.03em] text-ink leading-[1.15]">
+        <h1 className="font-display text-[22px] sm:text-[25px] font-semibold tracking-[-0.01em] text-ink leading-[1.12]">
           {title}
         </h1>
         {description ? (
-          <p className="text-[13.5px] text-ink-dim mt-1.5 max-w-[68ch] leading-relaxed">
+          <p className="text-[13.5px] text-ink-dim mt-2 max-w-[68ch] leading-relaxed">
             {description}
           </p>
         ) : null}
@@ -53,13 +54,23 @@ export function MetricCard({
         : accent === "critical"
           ? "text-critical"
           : "text-ink";
+  const rail =
+    accent === "signal"
+      ? "before:bg-signal"
+      : accent === "verify"
+        ? "before:bg-verify"
+        : accent === "critical"
+          ? "before:bg-critical"
+          : "before:bg-line-strong";
   return (
-    <div className="rounded-2xl border border-line bg-surface p-5 shadow-sm flex flex-col justify-between gap-2 min-w-0">
-      <div className="text-[12px] font-medium text-ink-dim">{label}</div>
-      <div className={`text-[24px] sm:text-[26px] font-semibold tracking-[-0.03em] leading-none tabular-nums truncate ${valueTone}`}>
+    <div
+      className={`relative overflow-hidden rounded-md border border-line readout px-4 py-3.5 flex flex-col justify-between gap-2 min-w-0 before:absolute before:left-0 before:top-0 before:bottom-0 before:w-[2px] ${rail}`}
+    >
+      <div className="font-mono text-[10.5px] text-ink-faint tracking-[0.04em] truncate">{label}</div>
+      <div className={`font-display text-[23px] sm:text-[25px] font-semibold tracking-[-0.01em] leading-none tabular-nums truncate ${valueTone}`}>
         {value}
       </div>
-      {subtext ? <div className="text-[11.5px] font-mono text-ink-faint truncate">{subtext}</div> : null}
+      {subtext ? <div className="text-[11px] font-mono text-ink-faint truncate">{subtext}</div> : null}
     </div>
   );
 }
@@ -80,16 +91,16 @@ export function Panel({
   bodyClassName?: string;
 }) {
   return (
-    <section className={`rounded-2xl border border-line bg-surface shadow-sm overflow-hidden ${className}`}>
+    <section className={`rounded-lg border border-line panel-instrument overflow-hidden ${className}`}>
       {title || action ? (
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-6 py-4">
+        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-white/[0.012] px-5 py-3.5">
           <div className="min-w-0">
             {title ? (
-              <h2 className="font-display text-[14px] font-medium text-ink tracking-[-0.015em]">
+              <h2 className="font-display text-[13px] font-medium text-ink tracking-[0.005em]">
                 {title}
               </h2>
             ) : null}
-            {subtitle ? <p className="text-[12px] text-ink-dim mt-0.5">{subtitle}</p> : null}
+            {subtitle ? <p className="text-[12px] text-ink-dim mt-1 font-sans">{subtitle}</p> : null}
           </div>
           {action ? <div className="flex flex-wrap items-center gap-2 shrink-0">{action}</div> : null}
         </header>
@@ -159,9 +170,11 @@ export function StatusPill({
   };
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium font-mono whitespace-nowrap ${tones[tone]}`}
+      className={`inline-flex items-center gap-1.5 rounded-[4px] border px-2 py-0.5 text-[11px] font-medium font-mono whitespace-nowrap ${tones[tone]}`}
     >
-      {dot ? <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dots[tone]}`} /> : null}
+      {dot ? (
+        <span className={`w-1.5 h-1.5 rounded-[1px] shrink-0 signal-breathe ${dots[tone]}`} />
+      ) : null}
       {children}
     </span>
   );
@@ -187,14 +200,15 @@ export function Button({
   title?: string;
 }) {
   const sizes: Record<string, string> = {
-    sm: "px-2.5 py-1 text-[11.5px] rounded-lg",
-    md: "px-3.5 py-2 text-[12.5px] rounded-xl",
+    sm: "px-2.5 py-1 text-[11.5px] rounded-[5px]",
+    md: "px-3.5 py-2 text-[12.5px] rounded-md",
   };
   const variants: Record<string, string> = {
     default:
-      "border border-line-strong bg-surface-raised text-ink hover:bg-surface-hover hover:border-white/20",
+      "border border-line-strong bg-surface-raised text-ink hover:bg-surface-hover hover:border-signal-dim",
     primary: "border border-transparent bg-ink text-bg hover:bg-white",
-    accent: "border border-transparent bg-signal text-bg hover:brightness-110",
+    accent:
+      "border border-signal bg-signal text-[#140c00] font-semibold hover:brightness-110 shadow-[0_0_18px_-6px_var(--color-signal)]",
     ghost: "border border-transparent text-ink-dim hover:text-ink hover:bg-surface-raised",
     danger: "border border-critical-dim bg-critical/10 text-critical hover:bg-critical/20",
   };
@@ -215,7 +229,7 @@ export function TextInput(props: React.InputHTMLAttributes<HTMLInputElement>) {
   return (
     <input
       {...props}
-      className={`w-full rounded-xl border border-line-strong bg-bg px-3.5 py-2 text-[13px] font-mono text-ink placeholder:text-ink-faint focus:border-white/30 transition-colors ${props.className ?? ""}`}
+      className={`w-full rounded-md border border-line-strong readout px-3.5 py-2 text-[13px] font-mono text-ink placeholder:text-ink-faint focus:border-signal-dim transition-colors ${props.className ?? ""}`}
     />
   );
 }
@@ -224,7 +238,7 @@ export function SelectInput(props: SelectHTMLAttributes<HTMLSelectElement>) {
   return (
     <select
       {...props}
-      className={`rounded-xl border border-line-strong bg-bg px-3 py-2 text-[12.5px] font-mono text-ink focus:border-white/30 transition-colors ${props.className ?? ""}`}
+      className={`rounded-md border border-line-strong readout px-3 py-2 text-[12.5px] font-mono text-ink focus:border-signal-dim transition-colors ${props.className ?? ""}`}
     />
   );
 }

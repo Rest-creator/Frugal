@@ -6,7 +6,9 @@ import { CheckIcon, CopyIcon, RefreshIcon } from "../components/Icons";
 // Honest tri-state readiness for the badge. For Docker tools, "present" means the
 // image is pulled but has NOT been run under the hardened sandbox yet — so it is
 // deliberately NOT called "ready" until a smoke test proves it executes there.
-function smokeBadge(tool: CyberTool): { tone: string; label: string } {
+function smokeBadge(
+  tool: CyberTool,
+): { tone: "signal" | "verify" | "critical" | "muted"; label: string } {
   switch (tool.smoke_status) {
     case "native":
       return { tone: "muted", label: "native" };

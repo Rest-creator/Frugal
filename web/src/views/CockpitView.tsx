@@ -16,8 +16,6 @@ import {
   Button,
   EmptyState,
   KeyValue,
-  MetricCard,
-  PageHeader,
   Panel,
   SelectInput,
   StatusPill,
@@ -213,61 +211,128 @@ export function CockpitView({
     }
   }
 
+  const authSystems = authorizedTargets.length + authorizedPaths.length;
+  const stateWord = status?.circuit_open
+    ? "Breaker open"
+    : anyHunting
+      ? "Hunting"
+      : huntStatus?.state === "paused"
+        ? "Paused"
+        : "Standby";
+  const stateColor = status?.circuit_open
+    ? "text-critical"
+    : anyHunting
+      ? "text-signal"
+      : huntStatus?.state === "paused"
+        ? "text-critical"
+        : "text-verify";
+  // The sweep bar reads real pass history: teal = clean pass, red = failed.
+  const trace = runs.slice(0, 52);
+
   return (
     <div className="flex flex-col gap-6">
-      <PageHeader
-        kicker="Stage 01 · Offensive Coordinator"
-        title="Coordinator"
-        description="Dispatch continuous white-hat hunts across authorized web hosts and codebases, monitor live tool lanes, and inspect every emitted line."
-        action={
-          <StatusPill tone={anyHunting ? "signal" : huntStatus?.state === "paused" ? "critical" : "muted"} dot>
-            {anyHunting
-              ? `hunting · ${activeHunts.length} system${activeHunts.length === 1 ? "" : "s"}`
-              : huntStatus?.state ?? "idle"}
-          </StatusPill>
-        }
-      />
-
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <MetricCard
-          label="Active hunts"
-          value={
-            <>
-              {activeHunts.length}
-              <span className="text-[14px] font-normal text-ink-faint ml-1.5">
-                / {authorizedTargets.length + authorizedPaths.length || 1}
+      <section className="relative overflow-hidden rounded-lg border border-line panel-instrument">
+        {anyHunting ? (
+          <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden">
+            <div className="scope-line absolute -inset-y-6 left-0 w-28 bg-gradient-to-r from-transparent via-signal/12 to-transparent blur-lg" />
+          </div>
+        ) : null}
+        <div className="relative px-5 sm:px-7 py-6">
+          <div className="flex items-center justify-between gap-3 mb-6">
+            <div className="flex items-center gap-2.5 font-mono text-[11px] text-ink-dim min-w-0">
+              <span className="inline-flex items-center gap-1.5 shrink-0">
+                <span className={`w-1.5 h-1.5 rounded-[1px] shrink-0 ${anyHunting ? "bg-signal signal-breathe" : "bg-verify"}`} />
+                scout
               </span>
-            </>
-          }
-          accent={activeHunts.length > 0 ? "signal" : undefined}
-        />
-        <MetricCard label="Passes run" value={status?.pass_count ?? "—"} />
-        <MetricCard
-          label="Circuit breaker"
-          value={status?.circuit_open ? "Open" : "Nominal"}
-          accent={status?.circuit_open ? "critical" : "verify"}
-          subtext={
-            status?.circuit_open ? (
-              <button
-                onClick={() => onResetBreaker()}
-                className="text-signal hover:underline"
+              <span className="text-ink-faint truncate">offensive coordinator</span>
+            </div>
+            <StatusPill tone={anyHunting ? "signal" : huntStatus?.state === "paused" ? "critical" : "muted"} dot>
+              {anyHunting
+                ? `${activeHunts.length} active`
+                : huntStatus?.state ?? "idle"}
+            </StatusPill>
+          </div>
+
+          <div className="flex flex-wrap items-end gap-x-6 gap-y-4">
+            <div className="flex items-end gap-5 min-w-0">
+              <div
+                className={`font-display font-bold leading-[0.82] tabular-nums ${stateColor}`}
+                style={{ fontSize: "clamp(46px, 9vw, 78px)" }}
               >
-                Reset breaker →
-              </button>
+                {activeHunts.length}
+              </div>
+              <div className="pb-2 min-w-0">
+                <div className={`font-display text-[21px] sm:text-[25px] font-semibold leading-none ${stateColor}`}>
+                  {stateWord}
+                </div>
+                <div className="text-[12.5px] text-ink-dim mt-2 leading-snug">
+                  {activeHunts.length === 1 ? "hunt running" : "hunts running"} across{" "}
+                  <span className="font-mono text-ink">{authSystems || 1}</span> authorized{" "}
+                  {authSystems === 1 ? "system" : "systems"}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Live signal trace — each tick is a recent probe pass */}
+          <div className="mt-6 readout rounded-md h-10 flex items-center justify-end gap-[2px] px-2.5 overflow-hidden">
+            {trace.length === 0 ? (
+              <span className="w-full text-center font-mono text-[11px] text-ink-faint">
+                no passes yet — dispatch a hunt below
+              </span>
             ) : (
-              "Fail-closed guard active"
-            )
-          }
-        />
-        <MetricCard
-          label="Last pass"
-          value={
-            <span className="font-mono text-[14px] font-normal text-ink">
-              {status?.last_pass_at ?? "—"}
-            </span>
-          }
-        />
-      </div>
+              [...trace].reverse().map((r, i) => {
+                const ok = r.outcome.ok;
+                const h = 26 + ((i * 37) % 11) * 4 + (ok ? 6 : -4);
+                return (
+                  <span
+                    key={i}
+                    className={`w-[3px] rounded-[1px] shrink-0 ${ok ? "bg-verify/80" : "bg-critical/80"}`}
+                    style={{ height: `${Math.max(14, Math.min(h, 60))}%` }}
+                  />
+                );
+              })
+            )}
+          </div>
+
+          {/* Instrument rail */}
+          <div className="mt-4 grid grid-cols-2 sm:grid-cols-4 rounded-md overflow-hidden border border-line divide-x divide-y sm:divide-y-0 divide-line">
+            {[
+              { k: "passes", label: "Passes run", value: status?.pass_count ?? "—", tone: "text-ink" },
+              {
+                k: "breaker",
+                label: "Circuit breaker",
+                value: status?.circuit_open ? "Open" : "Nominal",
+                tone: status?.circuit_open ? "text-critical" : "text-verify",
+              },
+              {
+                k: "last",
+                label: "Last pass",
+                value: status?.last_pass_at ?? "—",
+                tone: "text-ink",
+                mono: true,
+              },
+              {
+                k: "incidents",
+                label: "Open incidents",
+                value: incidents.length,
+                tone: incidents.length > 0 ? "text-signal" : "text-ink",
+              },
+            ].map((seg) => (
+              <div key={seg.k} className="readout px-4 py-3 min-w-0">
+                <div className="font-mono text-[10.5px] text-ink-faint tracking-[0.03em] truncate">
+                  {seg.label}
+                </div>
+                <div
+                  className={`mt-1.5 font-display text-[18px] font-semibold tabular-nums leading-none truncate ${seg.tone} ${seg.mono ? "font-mono text-[14px]" : ""}`}
+                >
+                  {seg.value}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
 
       <Panel
         title="Offensive mission control"

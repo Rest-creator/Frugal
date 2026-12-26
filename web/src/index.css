@@ -1,45 +1,67 @@
 @import "tailwindcss";
 
 @theme {
-  /* Pure neutral near-black surfaces — Linear / Mercury precision */
-  --color-bg: #09090b;
-  --color-surface: #111113;
-  --color-surface-raised: #18181b;
-  --color-surface-hover: #202024;
-  --color-line: rgba(255, 255, 255, 0.08);
-  --color-line-strong: rgba(255, 255, 255, 0.14);
+  /* Deep instrument graphite — a radar scope lit from within, not flat black.
+     A cool blue-steel temperature separates it from the generic near-black. */
+  --color-bg: #080b11;
+  --color-surface: #0c121b;
+  --color-surface-raised: #111a27;
+  --color-surface-hover: #16212f;
+  --color-line: rgba(126, 166, 214, 0.12);
+  --color-line-strong: rgba(126, 166, 214, 0.22);
 
-  /* Neutral ink hierarchy */
-  --color-ink: #f5f5f7;
-  --color-ink-dim: rgba(255, 255, 255, 0.56);
-  --color-ink-faint: rgba(255, 255, 255, 0.34);
+  /* Cool-white ink hierarchy, tuned to read on blue-graphite */
+  --color-ink: #e9eff7;
+  --color-ink-dim: rgba(201, 217, 238, 0.58);
+  --color-ink-faint: rgba(176, 198, 227, 0.36);
 
-  /* Single primary brand accent — used sparingly for active states & hero CTAs */
-  --color-signal: #e8a33d;
-  --color-signal-dim: rgba(232, 163, 61, 0.34);
+  /* Duotone semantics — color is always operational state, never decoration.
+     Warm sodium-amber = live/active/hunting. Cool phosphor-teal = verified/safe. */
+  --color-signal: #ff9f1c;
+  --color-signal-dim: rgba(255, 159, 28, 0.32);
+  --color-verify: #28d5b0;
+  --color-verify-dim: rgba(40, 213, 176, 0.3);
+  --color-critical: #ff5964;
+  --color-critical-dim: rgba(255, 89, 100, 0.32);
+  --color-caution: #ffc24b;
+  --color-muted: rgba(176, 198, 227, 0.34);
 
-  /* Restrained semantic status colors */
-  --color-verify: #34d399;
-  --color-verify-dim: rgba(52, 211, 153, 0.28);
-  --color-critical: #f87171;
-  --color-critical-dim: rgba(248, 113, 113, 0.3);
-  --color-caution: #fbbf24;
-  --color-muted: rgba(255, 255, 255, 0.32);
-
-  /* Max 2 typefaces — Geist + Geist Mono */
-  --font-display: "Geist", ui-sans-serif, system-ui, -apple-system, sans-serif;
-  --font-sans: "Geist", ui-sans-serif, system-ui, -apple-system, sans-serif;
-  --font-mono: "Geist Mono", ui-monospace, "SFMono-Regular", monospace;
+  /* Industrial equipment labels (Archivo Expanded) over machine telemetry
+     (IBM Plex Mono). Two families, each with a clear, distinct job. */
+  --font-display: "Archivo Expanded", "Archivo", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Archivo", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", monospace;
 }
 
 @keyframes damien-enter {
   from {
     opacity: 0;
-    transform: translateY(10px);
+    transform: translateY(8px);
   }
   to {
     opacity: 1;
     transform: translateY(0);
+  }
+}
+
+/* One orchestrated motion: a slow horizontal signal sweep across the hero,
+   the way a scope line passes over a display. */
+@keyframes scope-sweep {
+  0% {
+    transform: translateX(-120%);
+  }
+  100% {
+    transform: translateX(320%);
+  }
+}
+
+@keyframes signal-breathe {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
   }
 }
 
@@ -54,16 +76,43 @@
     color: var(--color-ink);
     font-family: var(--font-sans);
     font-size: 14px;
-    letter-spacing: -0.01em;
+    letter-spacing: -0.006em;
     line-height: 1.55;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
+
+  /* Faint instrument grid + a soft overhead glow, fixed behind everything.
+     Low contrast so it reads as texture, not pattern. */
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    background-image:
+      radial-gradient(
+        120% 80% at 18% -10%,
+        rgba(56, 120, 190, 0.12),
+        transparent 60%
+      ),
+      linear-gradient(rgba(126, 166, 214, 0.045) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(126, 166, 214, 0.045) 1px, transparent 1px);
+    background-size:
+      100% 100%,
+      34px 34px,
+      34px 34px;
+  }
+  #root {
+    position: relative;
+    z-index: 1;
+  }
+
   h1,
   h2,
   h3 {
     font-family: var(--font-display);
-    letter-spacing: -0.025em;
+    letter-spacing: -0.01em;
   }
   ::selection {
     background: var(--color-signal-dim);
@@ -71,14 +120,14 @@
   }
   * {
     scrollbar-width: thin;
-    scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
+    scrollbar-color: rgba(126, 166, 214, 0.2) transparent;
   }
   :focus-visible {
-    outline: 2px solid rgba(255, 255, 255, 0.36);
+    outline: 2px solid var(--color-signal);
     outline-offset: 2px;
   }
   .view-enter {
-    animation: damien-enter 0.36s cubic-bezier(0.25, 0.1, 0.25, 1) both;
+    animation: damien-enter 0.34s cubic-bezier(0.22, 0.61, 0.36, 1) both;
   }
   @media (prefers-reduced-motion: reduce) {
     *,
@@ -87,5 +136,36 @@
       animation-duration: 0.01ms !important;
       transition-duration: 0.01ms !important;
     }
+    body::before {
+      background-image:
+        linear-gradient(rgba(126, 166, 214, 0.045) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(126, 166, 214, 0.045) 1px, transparent 1px);
+    }
+  }
+}
+
+@layer components {
+  /* An inset readout well — data sits recessed and lit, like a gauge face. */
+  .readout {
+    background:
+      linear-gradient(180deg, rgba(0, 0, 0, 0.32), rgba(0, 0, 0, 0.12)),
+      var(--color-bg);
+    box-shadow:
+      inset 0 1px 0 rgba(0, 0, 0, 0.4),
+      inset 0 0 0 1px rgba(126, 166, 214, 0.08);
+  }
+  /* A raised instrument panel — hairline framed, faint top light. */
+  .panel-instrument {
+    background: var(--color-surface);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.04),
+      0 1px 2px rgba(0, 0, 0, 0.4);
+  }
+  /* The hero's passing scope line. */
+  .scope-line {
+    animation: scope-sweep 4.2s linear infinite;
+  }
+  .signal-breathe {
+    animation: signal-breathe 1.8s ease-in-out infinite;
   }
 }
