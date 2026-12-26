@@ -149,6 +149,7 @@ def build_docker_command(
     read_only_rootfs: bool = True,
     tmpfs_spec: str = config.DEFAULT_SANDBOX_TMPFS_SPEC,
     user: str | None = None,
+    cap_add: tuple[str, ...] = (),
     container_name: str | None = None,
 ) -> list[str]:
     """Assemble the hardened `docker run` argument vector."""
@@ -163,6 +164,11 @@ def build_docker_command(
         f"--memory={memory}",
         f"--network={network_mode}",
     ]
+    # Caps are dropped by default; a scanner may add back a narrow read-only
+    # capability (e.g. DAC_READ_SEARCH so root can read 0600 files on a repo
+    # mounted read-only) without regaining write or network privileges.
+    for cap in cap_add:
+        cmd.append(f"--cap-add={cap}")
     if container_name:
         cmd.extend(["--name", container_name])
     if user:
@@ -219,6 +225,7 @@ def run_docker_tool(
     read_only_rootfs: bool = True,
     tmpfs_spec: str = config.DEFAULT_SANDBOX_TMPFS_SPEC,
     user: str | None = None,
+    cap_add: tuple[str, ...] = (),
     on_line: Callable[[str, str], None] | None = None,
 ) -> DockerRunResult:
     """Execute a container image with strict scope, privilege, and resource bounds.
@@ -275,6 +282,7 @@ def run_docker_tool(
         read_only_rootfs=read_only_rootfs,
         tmpfs_spec=tmpfs_spec,
         user=user,
+        cap_add=cap_add,
         container_name=cname,
     )
 

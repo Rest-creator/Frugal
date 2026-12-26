@@ -45,7 +45,7 @@ def _is_network_target(target: str) -> bool:
     return target.startswith(("http://", "https://")) or not Path(target).expanduser().exists()
 
 
-def _clamp_angle_to_scope(angle: dict, policy: dict | None) -> dict:
+def _clamp_angle_to_scope(angle: dict, policy: dict | None, *, is_network: bool = True) -> dict:
     clamped = dict(angle or {})
     if not policy:
         return clamped
@@ -54,7 +54,13 @@ def _clamp_angle_to_scope(angle: dict, policy: dict | None) -> dict:
     p_dur = int(policy.get("max_duration_s", scope.DEFAULT_MAX_DURATION_S))
     clamped["max_rps"] = min(float(clamped.get("max_rps", p_rps)), p_rps)
     clamped["concurrency"] = min(int(clamped.get("concurrency", p_conc)), p_conc)
-    clamped["max_duration_s"] = min(int(clamped.get("max_duration_s", p_dur)), p_dur)
+    # The duration cap exists to spare a *remote* target sustained load; a local
+    # filesystem scan has no victim, so it keeps the profile's own budget (a 12 GB
+    # monorepo cannot be scanned in the tight web-scan window).
+    if is_network:
+        clamped["max_duration_s"] = min(int(clamped.get("max_duration_s", p_dur)), p_dur)
+    else:
+        clamped["max_duration_s"] = int(clamped.get("max_duration_s", p_dur))
     return clamped
 
 
@@ -393,7 +399,7 @@ def execute_arsenal_item(
 
     def _run_single(sub_item: dict, sub_target: str, base_angle: dict, step_label: str = "") -> list[dict]:
         merged = {**base_angle, **(angle_overrides or {})}
-        clamped = _clamp_angle_to_scope(merged, active_policy)
+        clamped = _clamp_angle_to_scope(merged, active_policy, is_network=_is_network_target(target))
         angle_lbl = str(clamped.get("angle_name") or clamped.get("name") or "default")
         if on_step:
             on_step(item["id"], step_label or sub_item["id"])

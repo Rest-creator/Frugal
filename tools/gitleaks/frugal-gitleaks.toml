@@ -1,0 +1,13 @@
+# Frugal gitleaks config: keep gitleaks' full default ruleset, but skip vendored,
+# build, virtualenv and cache trees so an industry-grade secret scan can finish
+# on a large monorepo instead of crawling gigabytes of third-party code.
+title = "Frugal gitleaks"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Skip vendored / build / virtualenv / cache trees (never the /target mount root)."
+paths = [
+  '''(^|/)(node_modules|\.venv|venv|cleaning_venv|site-packages|\.git|dist|build|\.next|__pycache__|\.ruff_cache|\.mypy_cache|\.pytest_cache|\.dart_tool|Pods|\.gradle|\.terraform|vendor|\.cache|\.idea|\.expo)/''',
+]

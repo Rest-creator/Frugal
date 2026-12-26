@@ -17,6 +17,14 @@ sys.path.insert(0, str(ROOT / "tools"))
 import docker_runner  # noqa: E402
 
 IMAGE = "zricethezav/gitleaks:latest"
+# Ships gitleaks' full default ruleset plus path excludes so a monorepo scan finishes.
+CONFIG_FILE = Path(__file__).resolve().parent / "frugal-gitleaks.toml"
+# Root inside the sandbox drops all caps, so it cannot read 0600 repo files; add
+# back only the read-only override. The mount is read-only and the network is off.
+CAP_ADD = ("DAC_READ_SEARCH",)
+# Skip single files above this size (built bundles, media, DB dumps) — secrets
+# live in source, and reading gigabytes of binaries is what made this never finish.
+MAX_TARGET_MB = 5
 
 
 def _mask_secret(raw: str) -> str:
@@ -68,6 +76,8 @@ def analyze(target_path: str) -> tuple[int, list[dict], str | None]:
     if not img_ok:
         return 3, [], img_detail
 
+    mounts = [(CONFIG_FILE, "/frugal-gitleaks.toml", True)] if CONFIG_FILE.exists() else None
+    config_args = ["--config", "/frugal-gitleaks.toml"] if mounts else []
     res = docker_runner.run_docker_tool(
         IMAGE,
         [
@@ -76,6 +86,9 @@ def analyze(target_path: str) -> tuple[int, list[dict], str | None]:
             container_source,
             "--no-git",
             "--no-banner",
+            *config_args,
+            "--max-target-megabytes",
+            str(MAX_TARGET_MB),
             "--report-format",
             "json",
             "--report-path",
@@ -86,8 +99,10 @@ def analyze(target_path: str) -> tuple[int, list[dict], str | None]:
             "error",
         ],
         mount_path=target,
+        mounts=mounts,
+        cap_add=CAP_ADD,
         network_mode="none",
-        timeout=180,
+        timeout=240,
         on_line=lambda stream, line: print(line, file=(sys.stderr if stream == "stderr" else sys.stdout), flush=True)
     )
     if not res.ok:

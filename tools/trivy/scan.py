@@ -19,8 +19,17 @@ import docker_runner  # noqa: E402
 
 IMAGE = "aquasec/trivy:latest"
 CACHE_VOLUME = ("frugal-trivy-cache", "/root/.cache")
+# Root inside the sandbox drops all caps, so it cannot read 0600 repo files (e.g.
+# docker/keys/*.pem) and trivy aborts the whole walk on the first one. Add back only
+# the read-only override; the mount is read-only and the network is off.
+CAP_ADD = ("DAC_READ_SEARCH",)
 # Bare names only match at the scan root; `**/` is needed to skip nested directories.
-SKIP_DIRS = ("**/.git", "**/node_modules", "**/.venv", "**/venv", "**/site-packages", "**/dist", "**/build", "**/.next")
+SKIP_DIRS = (
+    "**/.git", "**/node_modules", "**/.venv", "**/venv", "**/virtualenv",
+    "**/site-packages", "**/dist", "**/build", "**/.next", "**/vendor",
+    "**/.ruff_cache", "**/.mypy_cache", "**/.pytest_cache", "**/__pycache__",
+    "**/.dart_tool", "**/Pods", "**/.gradle", "**/.terraform", "**/.idea",
+)
 
 
 def parse_trivy_json(raw_json: str, host_root: Path) -> list[dict]:
@@ -104,6 +113,7 @@ def analyze(target_path: str) -> tuple[int, list[dict], str | None]:
         ],
         mount_path=target,
         cache_volume=CACHE_VOLUME,
+        cap_add=CAP_ADD,
         network_mode="none",
         timeout=240,
         on_line=lambda stream, line: print(line, file=(sys.stderr if stream == "stderr" else sys.stdout), flush=True)
