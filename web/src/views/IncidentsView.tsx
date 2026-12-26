@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api, ApiError } from "../lib/api";
 import type {
   Incident,
@@ -153,6 +153,7 @@ export function IncidentsView({ lastEvent }: { lastEvent: WsEvent | null }) {
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [selected, setSelected] = useState<Incident | null>(null);
   const [filter, setFilter] = useState<IncidentStatus | "">("");
+  const [sortBy, setSortBy] = useState<"severity" | "recent">("severity");
   const [verifyingId, setVerifyingId] = useState<string | null>(null);
   const [verifyingAll, setVerifyingAll] = useState(false);
   const [summary, setSummary] = useState<VerifyAllResult | null>(null);
@@ -169,6 +170,36 @@ export function IncidentsView({ lastEvent }: { lastEvent: WsEvent | null }) {
     if (lastEvent?.type === "incident") load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lastEvent]);
+
+  const SEV_RANK: Record<string, number> = {
+    critical: 5,
+    high: 4,
+    medium: 3,
+    low: 2,
+    info: 1,
+  };
+  const sortedIncidents = useMemo(() => {
+    const list = [...incidents];
+    if (sortBy === "severity") {
+      // Highest severity first; within a severity, most-recently-seen first.
+      list.sort(
+        (a, b) =>
+          (SEV_RANK[b.severity?.toLowerCase()] ?? 0) - (SEV_RANK[a.severity?.toLowerCase()] ?? 0) ||
+          String(b.last_seen).localeCompare(String(a.last_seen)),
+      );
+    } else {
+      list.sort((a, b) => String(b.last_seen).localeCompare(String(a.last_seen)));
+    }
+    return list;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [incidents, sortBy]);
+  const highOpenCount = useMemo(
+    () =>
+      incidents.filter(
+        (i) => (i.severity?.toLowerCase() === "high" || i.severity?.toLowerCase() === "critical") && i.status === "open",
+      ).length,
+    [incidents],
+  );
 
   async function verifyOne(id: string) {
     setVerifyingId(id);
@@ -220,22 +251,39 @@ export function IncidentsView({ lastEvent }: { lastEvent: WsEvent | null }) {
       ) : null}
 
       <Panel
-        title={`Incident ledger · ${incidents.length}`}
+        title={`Incident ledger · ${incidents.length}${highOpenCount ? ` · ${highOpenCount} HIGH+ open` : ""}`}
         action={
-          <div className="flex flex-wrap gap-1 rounded-xl bg-bg p-1 border border-line">
-            {(["", "open", "mitigated", "accepted_risk"] as const).map((s) => (
-              <button
-                key={s}
-                onClick={() => setFilter(s)}
-                className={`px-2.5 py-1 text-[11.5px] font-medium rounded-lg transition-all duration-150 ${
-                  filter === s
-                    ? "bg-surface-raised text-ink shadow-sm border border-line"
-                    : "text-ink-dim hover:text-ink border border-transparent"
-                }`}
-              >
-                {s ? s.replace("_", " ") : "all"}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1 rounded-xl bg-bg p-1 border border-line">
+              {(["severity", "recent"] as const).map((s) => (
+                <button
+                  key={s}
+                  onClick={() => setSortBy(s)}
+                  className={`px-2.5 py-1 text-[11.5px] font-medium rounded-lg transition-all duration-150 ${
+                    sortBy === s
+                      ? "bg-surface-raised text-ink shadow-sm border border-line"
+                      : "text-ink-dim hover:text-ink border border-transparent"
+                  }`}
+                >
+                  {s === "severity" ? "⤓ severity" : "⤓ recent"}
+                </button>
+              ))}
+            </div>
+            <div className="flex flex-wrap gap-1 rounded-xl bg-bg p-1 border border-line">
+              {(["", "open", "mitigated", "accepted_risk"] as const).map((s) => (
+                <button
+                  key={s}
+                  onClick={() => setFilter(s)}
+                  className={`px-2.5 py-1 text-[11.5px] font-medium rounded-lg transition-all duration-150 ${
+                    filter === s
+                      ? "bg-surface-raised text-ink shadow-sm border border-line"
+                      : "text-ink-dim hover:text-ink border border-transparent"
+                  }`}
+                >
+                  {s ? s.replace("_", " ") : "all"}
+                </button>
+              ))}
+            </div>
           </div>
         }
         bodyClassName="p-0"
@@ -256,7 +304,7 @@ export function IncidentsView({ lastEvent }: { lastEvent: WsEvent | null }) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
-                {incidents.map((inc) => (
+                {sortedIncidents.map((inc) => (
                   <tr
                     key={inc.incident_id}
                     className="cursor-pointer hover:bg-surface-raised transition-colors"

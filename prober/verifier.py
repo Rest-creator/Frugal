@@ -29,8 +29,11 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import subprocess  # noqa: E402
+
 import config  # noqa: E402
 import scope  # noqa: E402
+from tools import registry as tools_registry  # noqa: E402
 
 USER_AGENT = "FrugalVerify/1.0"
 MAX_BODY_BYTES = 16384
@@ -737,6 +740,103 @@ def _extract_paths_for_incident(incident: dict[str, Any]) -> list[str]:
     return paths or ["/"]
 
 
+def _looks_like_path_target(target: str) -> bool:
+    """A codebase target is a filesystem path, never an http(s) URL."""
+    t = target.strip()
+    return bool(t) and not t.lower().startswith(("http://", "https://")) and t.startswith(("/", "~", "./"))
+
+
+def _verify_codebase_incident(
+    incident: dict[str, Any],
+    *,
+    scope_path: Path = config.SCOPE_FILE,
+    timeout_s: int = 180,
+) -> dict[str, Any]:
+    """Re-run the incident's tool against its codebase target and report whether
+    the exact finding still appears.
+
+    The finding's signature is the cleaned `ALERT:` line it was created from
+    (stored verbatim as the incident title), so a re-scan that still emits the
+    same line means STILL OPEN; its absence means FIXED. Path scope is checked
+    with `validate_path` (not the network `validate_target`)."""
+    target = str(incident.get("target") or "").strip()
+    allowed, reason = scope.validate_path(target, scope_path=scope_path)
+    if not allowed:
+        return {
+            "ok": False, "blocked": True, "error": f"SCOPE BLOCKED: {reason}",
+            "incident_id": incident.get("incident_id"), "target": target,
+        }
+
+    tool_id = str(incident.get("tool_id") or "").strip()
+    if not tool_id:
+        vc = str(incident.get("vuln_class") or "")
+        tool_id = vc.split(":", 1)[0].strip() if ":" in vc else vc.strip()
+    tool = tools_registry.get_tool(tool_id)
+    if tool is None:
+        return {
+            "ok": False, "blocked": False,
+            "error": f"No codebase verifier for tool_id '{tool_id or '?'}'.",
+            "incident_id": incident.get("incident_id"), "target": target,
+            "vuln_class": incident.get("vuln_class"),
+        }
+
+    exe, _kind = tool.resolve_executable_for_target(target)
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(exe), target],
+            capture_output=True, text=True, timeout=timeout_s,
+        )
+    except subprocess.TimeoutExpired:
+        return {
+            "ok": False, "blocked": False,
+            "error": f"{tool_id} re-scan timed out after {timeout_s}s.",
+            "incident_id": incident.get("incident_id"), "target": target,
+        }
+
+    signatures = {
+        line.split("ALERT:", 1)[1].strip()[:160]
+        for line in (proc.stdout or "").splitlines()
+        if "ALERT:" in line
+    }
+    sig = str(incident.get("title") or "").strip()[:160]
+    still_present = sig in signatures
+    passed = not still_present  # "passed" == finding gone == remediated
+
+    prev_status = str(incident.get("status") or "open").lower()
+    new_status = "mitigated" if passed else "open"
+    if prev_status == "open" and passed:
+        transition = "FIXED"
+    elif prev_status == "open" and not passed:
+        transition = "STILL OPEN"
+    elif prev_status == "mitigated" and not passed:
+        transition = "REGRESSED"
+    else:
+        transition = "STILL MITIGATED"
+
+    evidence = (
+        f"Re-ran {tool_id} on {target}: finding no longer present "
+        f"({len(signatures)} finding(s) now)."
+        if passed else
+        f"Re-ran {tool_id} on {target}: finding still present among "
+        f"{len(signatures)} current finding(s)."
+    )
+    return {
+        "ok": True, "blocked": False, "error": None,
+        "incident_id": incident.get("incident_id"),
+        "vuln_class": incident.get("vuln_class"),
+        "severity": incident.get("severity", "medium"),
+        "target": target,
+        "passed": passed,
+        "previous_status": prev_status,
+        "new_status": new_status,
+        "transition": transition,
+        "checked_paths": [target],
+        "failing_paths": [] if passed else [target],
+        "evidence": redact_secrets(evidence),
+        "latency_ms": 0,
+    }
+
+
 def verify_single_incident(
     incident: dict[str, Any],
     *,
@@ -749,6 +849,12 @@ def verify_single_incident(
     target = str(incident.get("target") or "").strip()
     if not target:
         return {"ok": False, "error": "Incident has no target URL."}
+
+    # Codebase incidents (path targets) are verified by re-running their tool and
+    # checking whether the exact finding still appears — the web verifier below
+    # only speaks HTTP and validates network scope, which a path can never pass.
+    if _looks_like_path_target(target):
+        return _verify_codebase_incident(incident, scope_path=scope_path, timeout_s=180)
 
     active_policy = scope_policy if scope_policy is not None else scope.load_scope(scope_path)
     allowed, reason = scope.validate_target(target, policy=active_policy, scope_path=scope_path)
