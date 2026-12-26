@@ -23,7 +23,7 @@ import re
 import sys
 from pathlib import Path
 
-SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".pytest_cache", "dist", "build"}
+SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".pytest_cache", "dist", "build", "site-packages"}
 MAX_FILE_BYTES = 512 * 1024
 
 PLACEHOLDER_TOKENS = ("changeme", "your-key", "your_key", "example", "placeholder", "xxxx", "dummy", "test_key", "redacted")
@@ -45,7 +45,8 @@ def _iter_files(target: Path):
         yield target
         return
     for root_dir, dirs, files in target.walk():
-        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+        # `pyvenv.cfg` marks a virtualenv whatever its directory is called
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not (root_dir / d / "pyvenv.cfg").exists()]
         for fname in sorted(files):
             p = root_dir / fname
             if p.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".gif", ".pdf", ".pyc", ".woff", ".woff2", ".ico"}:

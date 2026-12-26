@@ -261,6 +261,8 @@ def _default_profile_executor(
                 cmd.extend(["--tags", ",".join(str(t) for t in tags)])
             if sev:
                 cmd.extend(["--severity", ",".join(str(s) for s in sev)])
+            if angle.get("shard_index") is not None:
+                cmd.extend(["--shard-index", str(int(angle["shard_index"]))])
             proc_timeout = max_dur + 8
         elif tid in ("katana", "ffuf", "naabu", "testssl", "zap"):
             req_to = int(angle.get("timeout_s") or 5)

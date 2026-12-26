@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -60,6 +61,38 @@ class TestProbeLoopAndCLI(unittest.TestCase):
             angles = [a for _i, a in seen]
             self.assertEqual(angles, ["baseline-fast", "low-and-slow-browser", "api-client-deep"])
             self.assertGreaterEqual(len({i for i, _a in seen}), 2)
+
+    def test_nuclei_pass_advances_shard_cursor_sequentially(self):
+        """Each nuclei pass must get the next shard so a hunt covers the whole
+        corpus; non-nuclei passes must not consume a shard index."""
+        with tempfile.TemporaryDirectory() as tmp:
+            state_file = Path(tmp) / "probe_state.json"
+            shards: list[int | None] = []
+
+            def fake_exec(item_id, target, angle_overrides=None, **_kw):
+                shards.append((angle_overrides or {}).get("shard_index"))
+                return {
+                    "ok": True, "blocked": False, "item_id": item_id, "target": target,
+                    "incidents": {"created": [], "updated": [], "reopened": []},
+                    "mitigated": [], "upgrade_requests": [],
+                    "health_events": [{"status_code": 200, "latency_ms": 40}],
+                }
+
+            items = [
+                {"id": "web-nuclei", "kind": "profile", "target_types": ["url"], "data": {"tool_id": "nuclei"}},
+                {"id": "web-headers", "kind": "profile", "target_types": ["url"], "data": {"tool_id": "web-headers-tls"}},
+            ]
+            with unittest.mock.patch.object(
+                probe_loop.arsenal_registry, "list_arsenal", return_value=items
+            ):
+                for _ in range(4):
+                    probe_loop.run_probe_pass(
+                        target="http://10.211.55.10:8080", state_path=state_file,
+                        scope_policy=self._lab_policy(), executor=fake_exec,
+                    )
+            nuclei_shards = [s for s in shards if s is not None]
+            self.assertEqual(nuclei_shards, [0, 1])  # two nuclei passes, consecutive shards
+            self.assertIn(None, shards)  # the headers passes carried no shard index
 
     def test_circuit_breaker_trips_and_resets_via_cli(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -25,13 +25,17 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_LATEST_SCAN = ROOT / "prober" / "results" / "latest.json"
-DEFAULT_CANDIDATES_DIR = ROOT / "candidates"
-DEFAULT_VERDICTS_DIR = ROOT / "iem" / "verdicts"
-DEFAULT_APPROVALS_DIR = ROOT / "deploy_actor" / "approvals"
-DEFAULT_LEDGER_PATH = ROOT / "deploy_actor" / "version_ledger.jsonl"
-DEFAULT_STATE_PATH = ROOT / "orchestrator" / "state.json"
-DEFAULT_REPORTS_DIR = ROOT / "reports"
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+import config  # noqa: E402
+
+DEFAULT_LATEST_SCAN = config.PROBER_RESULTS_DIR / "latest.json"
+DEFAULT_CANDIDATES_DIR = config.CANDIDATES_DIR
+DEFAULT_VERDICTS_DIR = config.VERDICTS_DIR
+DEFAULT_APPROVALS_DIR = config.APPROVALS_DIR
+DEFAULT_LEDGER_PATH = config.DEPLOY_LEDGER_FILE
+DEFAULT_STATE_PATH = config.ORCHESTRATOR_STATE_FILE
+DEFAULT_REPORTS_DIR = config.REPORTS_DIR
 
 
 def _load_json_safe(path: Path) -> dict | None:

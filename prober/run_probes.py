@@ -27,10 +27,14 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+import config  # noqa: E402
+
 PROBER_DIR = Path(__file__).resolve().parent
 DEFAULT_PROBES_DIR = PROBER_DIR / "probes"
-DEFAULT_RESULTS_DIR = PROBER_DIR / "results"
-DEFAULT_CANDIDATES_DIR = ROOT / "candidates"
+DEFAULT_RESULTS_DIR = config.PROBER_RESULTS_DIR
+DEFAULT_CANDIDATES_DIR = config.CANDIDATES_DIR
 
 
 def resolve_defense_target(probe: dict, root: Path = ROOT, override_target: Path | None = None) -> tuple[Path, str]:

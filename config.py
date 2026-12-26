@@ -174,6 +174,9 @@ except (TypeError, ValueError):
 DEFAULT_SANDBOX_CPUS = "1.0"
 DEFAULT_SANDBOX_MEMORY = "512m"
 DEFAULT_SANDBOX_PIDS_LIMIT = 256
+# Nuclei splits its template corpus into this many shards; one shard runs per
+# nuclei pass so a continuous hunt covers everything without raising per-pass load.
+NUCLEI_SHARD_COUNT = 300
 DEFAULT_SANDBOX_TMPFS_SPEC = "/tmp:rw,noexec,nosuid,size=64m"
 DEFAULT_SANDBOX_PYTHON_IMAGES = (
     "python:3.12-slim",

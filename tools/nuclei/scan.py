@@ -21,11 +21,39 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tools"))
+import config  # noqa: E402
 import docker_runner  # noqa: E402
 import scope  # noqa: E402
 
 IMAGE = "projectdiscovery/nuclei:latest"
-CACHE_VOLUME = ("frugal-nuclei-templates", "/root/nuclei-templates")
+VOLUME_DIR = "/root/nuclei-templates"
+TEMPLATES_DIR = f"{VOLUME_DIR}/templates"
+# Populated by `tools/nuclei/update_templates.py`; scans only ever read it.
+CACHE_VOLUME = ("frugal-nuclei-templates", f"{VOLUME_DIR}:ro")
+# The sandbox rootfs is read-only, so nuclei's config goes to the /tmp tmpfs. The
+# template index is read from the volume: rebuilding it takes most of a scan's time budget.
+NUCLEI_ENV = {"XDG_CONFIG_HOME": "/tmp/.config", "XDG_CACHE_HOME": f"{VOLUME_DIR}/cache"}
+UPDATE_HINT = "run: python tools/nuclei/update_templates.py"
+SHARD_COUNT = config.NUCLEI_SHARD_COUNT
+SHARDS_DIR = f"{VOLUME_DIR}/shards/of-{SHARD_COUNT}"
+
+
+def shard_templates_path(shard_index: int | None) -> str:
+    """Return the `-t` target: one shard file per pass, or the whole tree."""
+    if shard_index is None:
+        return TEMPLATES_DIR
+    return f"{SHARDS_DIR}/{int(shard_index) % SHARD_COUNT:02d}.txt"
+
+# Arsenal profiles use template *directory* names; nuclei filters on singular tags.
+TAG_ALIASES = {
+    "exposures": "exposure",
+    "panels": "panel",
+    "tokens": "token",
+    "cves": "cve",
+    "default-logins": "default-login",
+}
+# Keep sweeps non-destructive even without nuclei's own ignore file.
+EXCLUDED_TAGS = ("dos", "fuzz", "bruteforce", "intrusive")
 
 FAST_ANGLE_TAGS = ("headers", "cors", "ssl")
 DEFAULT_TAGS = ("headers", "cors", "ssl", "misconfig")
@@ -66,9 +94,11 @@ def build_nuclei_args(
     concurrency: int = 2,
     req_timeout_s: int = 5,
     retries: int = 1,
+    shard_index: int | None = None,
 ) -> list[str]:
     """Assemble tightly bounded Nuclei CLI arguments tailored to the active angle."""
     is_fast = "fast" in (angle_name or "").lower()
+    tags = [TAG_ALIASES.get(t, t) for t in tags or ()]
     if is_fast:
         chosen_tags = [t for t in (tags or FAST_ANGLE_TAGS) if t != "exposure"] or list(FAST_ANGLE_TAGS)
         eff_timeout = min(req_timeout_s, 5)
@@ -89,6 +119,10 @@ def build_nuclei_args(
         "-silent",
         "-duc",
         "-no-interactsh",
+        "-t",
+        shard_templates_path(shard_index),
+        "-etags",
+        ",".join(EXCLUDED_TAGS),
         "-severity",
         ",".join(chosen_sev),
         "-tags",
@@ -118,6 +152,7 @@ def analyze(
     req_timeout_s: int = 5,
     retries: int = 1,
     max_duration_s: int = 25,
+    shard_index: int | None = None,
 ) -> tuple[int, list[dict], str | None]:
     if not target_url.startswith(("http://", "https://")):
         return 2, [], f"nuclei requires an http:// or https:// URL (got: {target_url})"
@@ -139,6 +174,7 @@ def analyze(
         concurrency=concurrency,
         req_timeout_s=req_timeout_s,
         retries=retries,
+        shard_index=shard_index,
     )
     container_timeout = max(10, min(int(max_duration_s), 45))
 
@@ -146,6 +182,7 @@ def analyze(
         IMAGE,
         tool_args,
         cache_volume=CACHE_VOLUME,
+        env=NUCLEI_ENV,
         network_mode="bridge",
         target=target_url,
         scope_policy=scope_policy,
@@ -163,6 +200,8 @@ def analyze(
         return 2, partial_hits, res.error
     if res.returncode != 0:
         err = (res.stderr or res.stdout).strip().splitlines()[-1:] or ["nuclei exited non-zero"]
+        if "no templates" in (res.stderr or "").lower() or "could not find template" in (res.stderr or "").lower():
+            return 2, partial_hits, f"nuclei templates are not installed — {UPDATE_HINT}"
         return res.returncode, partial_hits, err[0]
 
     return 0, partial_hits, None
@@ -179,6 +218,8 @@ def _parse_cli(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--timeout", type=int, default=5)
     parser.add_argument("--retries", type=int, default=1)
     parser.add_argument("--max-duration", type=int, default=25)
+    parser.add_argument("--shard-index", type=int, default=None,
+                        help="Run only shard N of the template corpus (covers everything across passes).")
     return parser.parse_args(argv)
 
 
@@ -197,6 +238,7 @@ if __name__ == "__main__":
         req_timeout_s=args.timeout,
         retries=args.retries,
         max_duration_s=args.max_duration,
+        shard_index=args.shard_index,
     )
     print(f"Frugal Nuclei Web Scanner [docker:{IMAGE}] (target={args.target_url})\n")
     # Always flush any partial findings captured before timeout or non-zero exit

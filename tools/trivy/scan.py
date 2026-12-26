@@ -19,6 +19,8 @@ import docker_runner  # noqa: E402
 
 IMAGE = "aquasec/trivy:latest"
 CACHE_VOLUME = ("frugal-trivy-cache", "/root/.cache")
+# Bare names only match at the scan root; `**/` is needed to skip nested directories.
+SKIP_DIRS = ("**/.git", "**/node_modules", "**/.venv", "**/venv", "**/site-packages", "**/dist", "**/build", "**/.next")
 
 
 def parse_trivy_json(raw_json: str, host_root: Path) -> list[dict]:
@@ -94,7 +96,7 @@ def analyze(target_path: str) -> tuple[int, list[dict], str | None]:
             "--skip-java-db-update",
             "--offline-scan",
             "--skip-dirs",
-            ".git,node_modules,.venv,venv,dist,build,.next",
+            ",".join(SKIP_DIRS),
             "--format",
             "json",
             "--quiet",

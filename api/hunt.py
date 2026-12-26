@@ -298,6 +298,7 @@ class HuntController:
             hunt_id,
         )
         completed = 0
+        attempts = 0  # includes passes that errored, so max_passes always bounds the hunt
         final_state = "idle"
         stop_reason: str | None = None
 
@@ -315,6 +316,8 @@ class HuntController:
                 if item:
                     args += ["--item", item]
 
+                attempts += 1
+                cooldown: int | None = None
                 try:
                     outcome = cli_bridge.run_cli_killable(
                         args, tolerate_nonzero=True, slot_key=target
@@ -365,20 +368,8 @@ class HuntController:
                             self._emit_log(f"✖ [{target}] Hunt paused: {stop_reason}", hunt_id)
                             break
                         cooldown = max(1, int(cb.get("cooldown_remaining_s") or 10))
-                        with self._lock:
-                            entry.state["state"] = "cooling_down"
-                            entry.state["next_pass_at"] = time.time() + cooldown
-                        self._emit_log(
-                            f"⏱ [{target}] Circuit breaker OPEN — cooling down {cooldown}s before HALF-OPEN recovery check.",
-                            hunt_id,
-                        )
-                        if stop_event.wait(timeout=cooldown):
-                            stop_reason = "Stopped by operator during cooldown."
-                            self._emit_log(f"🛑 [{target}] Hunt stopped during cooldown.", hunt_id)
-                            break
-                        continue
 
-                if max_passes is not None and completed >= max_passes:
+                if max_passes is not None and attempts >= max_passes:
                     stop_reason = f"Reached max_passes ({max_passes})."
                     self._emit_log(f"✓ [{target}] Hunt finished: {stop_reason}", hunt_id)
                     break
@@ -387,6 +378,20 @@ class HuntController:
                     stop_reason = "Stopped by operator."
                     self._emit_log(f"🛑 [{target}] Hunt stopped by operator.", hunt_id)
                     break
+
+                if cooldown is not None:
+                    with self._lock:
+                        entry.state["state"] = "cooling_down"
+                        entry.state["next_pass_at"] = time.time() + cooldown
+                    self._emit_log(
+                        f"⏱ [{target}] Circuit breaker OPEN — cooling down {cooldown}s before HALF-OPEN recovery check.",
+                        hunt_id,
+                    )
+                    if stop_event.wait(timeout=cooldown):
+                        stop_reason = "Stopped by operator during cooldown."
+                        self._emit_log(f"🛑 [{target}] Hunt stopped during cooldown.", hunt_id)
+                        break
+                    continue
 
                 with self._lock:
                     entry.state["state"] = "waiting_interval"

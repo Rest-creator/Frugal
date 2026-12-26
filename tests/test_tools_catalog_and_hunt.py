@@ -381,3 +381,33 @@ def test_incident_ledger_concurrent_writes_are_race_free(tmp_path: Path) -> None
     assert errors == []
     records = incident_ledger.query_incidents(ledger_path=ledger)
     assert len(records) == 20
+
+
+@pytest.mark.parametrize("failure", ["cli_error", "circuit_open"])
+def test_hunt_max_passes_bounds_failing_passes(tmp_path: Path, failure: str) -> None:
+    calls: list[int] = []
+
+    def failing_cli(_args: list[str], **_kw):
+        calls.append(1)
+        if failure == "cli_error":
+            raise api_hunt.cli_bridge.CliError(1, "", "simulated")
+        return {"ok": False, "circuit_open": True, "result": {}, "state": {}}
+
+    ctrl = api_hunt.HuntController()
+    with (
+        patch.object(api_hunt.config, "SCOPE_FILE", _write_scope(tmp_path)),
+        patch.object(api_hunt.config, "PROBE_RUNS_FILE", tmp_path / "runs.jsonl"),
+        patch.object(api_hunt.config, "TOOL_EVENTS_FILE", tmp_path / "events.jsonl"),
+        patch.object(api_hunt.config, "PROBE_STATE_FILE", tmp_path / "state.json"),
+        patch.object(api_hunt.cli_bridge, "run_cli_killable", side_effect=failing_cli),
+        patch.object(api_hunt.threading.Event, "wait", lambda self, timeout=None: len(calls) > 10),
+    ):
+        ctrl._hunts.clear()
+        entry = api_hunt._HuntEntry(
+            "https://app.example.test", api_hunt.threading.Event(), ctrl._default_record(), tmp_path / "state.json"
+        )
+        ctrl._loop(entry, "hunt-test", "https://app.example.test", None, 3, 2, entry.stop_event)
+
+    assert len(calls) == 2
+    assert entry.state["active"] is False
+    assert entry.state["stop_reason"] == "Reached max_passes (2)."

@@ -7,6 +7,8 @@ import sys
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -195,3 +197,40 @@ def test_domain_security_report_agent_ready_structure_and_deduplication(tmp_path
     assert "**Do NOT break:**" in md
     assert "`missing_hsts`" in md
     assert "`/`, `/api`" in md
+
+
+def test_nuclei_maps_directory_names_to_real_tags_and_excludes_destructive() -> None:
+    nc = _load_nuclei_scan()
+    args = nc.build_nuclei_args("https://hbca.tech", angle_name="exposures-and-cves", tags=["exposures", "cves", "misconfig"])
+    assert args[args.index("-tags") + 1] == "exposure,cve,misconfig"
+    assert "dos" in args[args.index("-etags") + 1].split(",")
+    assert args[args.index("-t") + 1] == nc.TEMPLATES_DIR
+
+
+def test_nuclei_shard_path_selects_one_shard_file_and_wraps() -> None:
+    nc = _load_nuclei_scan()
+    assert nc.shard_templates_path(None) == nc.TEMPLATES_DIR
+    assert nc.shard_templates_path(0) == f"{nc.SHARDS_DIR}/00.txt"
+    # A shard index past the count wraps, so the probe cursor can grow without bound.
+    assert nc.shard_templates_path(nc.SHARD_COUNT + 3) == f"{nc.SHARDS_DIR}/03.txt"
+    args = nc.build_nuclei_args("https://hbca.tech", shard_index=5)
+    assert args[args.index("-t") + 1] == f"{nc.SHARDS_DIR}/05.txt"
+
+
+@pytest.mark.docker
+def test_nuclei_shard_completes_within_pass_budget_under_sandbox() -> None:
+    """Image presence does not prove a tool runs in the read-only sandbox, and an
+    oversized shard that never finishes would re-cover the same templates forever."""
+    nc = _load_nuclei_scan()
+    res = nc.docker_runner.run_docker_tool(
+        nc.IMAGE,
+        ["-tl", "-duc", "-silent", "-t", nc.shard_templates_path(0)],
+        cache_volume=nc.CACHE_VOLUME,
+        env=nc.NUCLEI_ENV,
+        timeout=60,
+    )
+    assert res.returncode == 0, (res.stderr[-500:] or res.error or f"shards missing — {nc.UPDATE_HINT}")
+    listed = res.stdout.count(".yaml")
+    assert listed > 0, nc.UPDATE_HINT
+    # One shard must be small enough that a low-and-slow pass can finish it.
+    assert listed < 150, f"shard 0 has {listed} templates; too big to complete in a pass"

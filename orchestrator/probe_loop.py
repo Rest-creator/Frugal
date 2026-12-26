@@ -67,6 +67,7 @@ def default_probe_state() -> dict:
         "circuit_retry_count": 0, "circuit_max_retries": DEFAULT_CB_MAX_RETRIES,
         "circuit_manual_resume": False,
         "consecutive_failures": 0, "last_pass_at": None,
+        "nuclei_shard_cursor": 0,
         "last_target": None, "last_item_id": None, "last_angle": None,
         "recent_latencies": [], "audit_events": [],
     }
@@ -584,6 +585,10 @@ def run_probe_pass(
         selected = applicable[state["rotation_index"] % len(applicable)]
 
     angle = select_next_angle(state["angle_index"])
+    if ((selected.get("data") or {}).get("tool_id")) == "nuclei":
+        cursor = int(state.get("nuclei_shard_cursor", 0))
+        angle["shard_index"] = cursor % config.NUCLEI_SHARD_COUNT
+        state["nuclei_shard_cursor"] = cursor + 1
     if on_step:
         on_step(selected["id"], f"angle:{angle['angle_name']}")
     if on_event:
